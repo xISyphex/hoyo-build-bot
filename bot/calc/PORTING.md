@@ -53,7 +53,22 @@ To find an index, dump the skill: `GameData(assets).skill_params("1110202", 10)`
 | `ashblazingMulti([single(a), aoe(b), ...])` | `Ability(..., ashblazing=[AshHit("single", a), AshHit("aoe", b)])` |
 
 Conditions: `Eidolon(n)`, `Trace(n)`, `On(toggle)`, `TogAtLeast`, `TeamPath(path, n)`, `SamePath(n)`,
-`SameElement()`, `MainHasMemo()`, `OwnerIs(id)`, `Broken()`, combined with `&`, `|`, `~`.
+`SameElement()`, `MainHasMemo()`, `OwnerIs(id)`, `Broken()`, `TeamHas(id, eidolon=0)`, `EnemiesAtLeast(n)`,
+combined with `&`, `|`, `~`.
+
+Enemy count and team members:
+
+| Fribbels | here |
+|---|---|
+| `context.enemyCount` | `Enemies()` (a Value: the request's `enemy.count`, 1 / 3 / 5, default 1 like Fribbels) |
+| `context.enemyCount == 1 ? a : 0` | `IfV(~EnemiesAtLeast(2), a)` |
+| `scaling * 10 / context.enemyCount` (random bounces) | `P("ult", 1) * 10 / Enemies()` |
+| `findTeamMeta(context, X.id)` / `teammateMatchesId(context, X.id) > 0` | `TeamHas("<X's game id>")` |
+| `findTeamMeta(...).characterEidolon >= 5` / `findTeamAction(...).actorEidolon >= 5` | `TeamHas("<id>", 5)` |
+| the teammate's eidolon as a number | `TeamEidolon("<id>")` (-1 when absent; `absent=` changes it) |
+
+`TeamHas` and `TeamEidolon` look at the whole team, the main character included (as `findTeamMeta` does), by game
+id; a reworked kit counts as its character.
 
 A supporter that speeds the main character up (Bronya, Sunday) sets `advance` (extra turns per turn of the carry).
 A supporter scored as the main character has a rotation of one `"buff"` ability: Fribbels' support score.

@@ -103,7 +103,8 @@ def prepare(assets, req, set_ids=()) -> Prepared:
     if len({t[2] for t in teammates}) != len(teammates):
         raise CalcError("the same teammate is listed twice")
 
-    team = Team(cid, element, char.memo is not None, [gd.path(cid)] + [gd.path(t[2]) for t in teammates])
+    team = Team(cid, element, char.memo is not None, [gd.path(cid)] + [gd.path(t[2]) for t in teammates],
+                members={cid: main.eidolon, **{t[2]: t[1].eidolon for t in teammates}}, enemies=req.enemy.count)
     overrides = dict(req.toggles or {})
     _check_toggle_keys(overrides, len(teammates))
     has_memo = char.memo is not None

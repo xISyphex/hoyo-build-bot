@@ -178,6 +178,33 @@ class Tog(Value):
 
 
 @dataclass(frozen=True, eq=False)
+class Enemies(Value):
+    """The number of enemies of the request (request.enemy.count: 1, 3 or 5; Fribbels' enemyCount, default 1). For
+    random bounces split over the enemies: ``P("ult", 1) * 10 / Enemies()``."""
+
+    def resolve(self, ctx) -> float:
+        return float(ctx.enemies)
+
+    def __repr__(self):
+        return "Enemies()"
+
+
+@dataclass(frozen=True, eq=False)
+class TeamEidolon(Value):
+    """The eidolon of character `id` (game id) in the team, the main character included; `absent` when they are
+    not in the team (Fribbels' findTeamMeta(...).characterEidolon)."""
+    id: str
+    absent: float = -1.0
+
+    def resolve(self, ctx) -> float:
+        e = ctx.team_eidolon(self.id)
+        return float(self.absent if e is None else e)
+
+    def __repr__(self):
+        return f"TeamEidolon({self.id!r})"
+
+
+@dataclass(frozen=True, eq=False)
 class Pick(Value):
     """values[toggle value] (a select toggle), e.g. a table of CRIT DMG per number of debuffs."""
     id: str
@@ -323,6 +350,27 @@ class TeamPath(Cond):
 
     def check(self, ctx) -> bool:
         return ctx.team_path_count(self.path) >= self.n
+
+
+@dataclass(frozen=True)
+class TeamHas(Cond):
+    """Character `id` (game id; a reworked kit counts as its character) is in the team, the main character included,
+    at eidolon `eidolon` or more (Fribbels' findTeamMeta / teammateMatchesId: Saber with Gilgamesh)."""
+    id: str
+    eidolon: int = 0
+
+    def check(self, ctx) -> bool:
+        e = ctx.team_eidolon(self.id)
+        return e is not None and e >= self.eidolon
+
+
+@dataclass(frozen=True)
+class EnemiesAtLeast(Cond):
+    """At least n enemies (request.enemy.count). Single target is ``~EnemiesAtLeast(2)``."""
+    n: int
+
+    def check(self, ctx) -> bool:
+        return ctx.enemies >= self.n
 
 
 @dataclass(frozen=True)

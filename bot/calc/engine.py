@@ -49,6 +49,8 @@ class Team:
     main_has_memo: bool
     paths: list[str]  # path names of every team member, the main character first
     enemy_broken: bool = False
+    members: dict = field(default_factory=dict)  # game id -> eidolon of every team member, the main character included
+    enemies: int = 1  # request.enemy.count
 
 
 class Ctx:
@@ -113,6 +115,13 @@ class Ctx:
 
     def has_trace(self, n: int) -> bool:
         return n in self.owner["traces"]
+
+    def team_eidolon(self, cid: str) -> int | None:
+        return self.team.members.get(str(cid).split("b")[0])
+
+    @property
+    def enemies(self) -> int:
+        return self.team.enemies
 
     def team_path_count(self, path: str) -> int:
         return sum(p == path for p in self.team.paths)
