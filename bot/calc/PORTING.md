@@ -43,6 +43,7 @@ To find an index, dump the skill: `GameData(assets).skill_params("1110202", 10)`
 | `multiplicativeBoost(FINAL_DMG_BOOST)` | `Effect("final", v)` |
 | `dynamicConditionals` on a stat threshold | `when=StatAtLeast("ehr", 0.75)` |
 | `dynamicStatConversion` | `Scale(src, ratio, above=..., step=..., cap=...)` |
+| a memosprite's base stat read from the owner's character screen (`memoBaseSpdScaling * c.a[SPD]`) | `Scale("spd", ratio, screen=True)` |
 | `HitDefinitionBuilder.standardX().atkScaling(s).toughnessDmg(t)` | `Hit("crit", Tag.X, atk=s, toughness=t)` |
 | `.sourceEntity(memo).scalingEntity(owner)` | `Hit(..., entity="memo", scale="self")` |
 | `standardDot().tickCoefficient(n)` | `Hit("dot", Tag.DOT, tick=n)` |

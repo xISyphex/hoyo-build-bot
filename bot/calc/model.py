@@ -290,9 +290,13 @@ class Scale:
     step: Value | float | None = None
     cap: Value | float | None = None
     convertible: bool = True  # False: read the full stat (thresholds like "for every 10 SPD over 100")
+    # True: read the character-screen stat (base, traces, light cone, relics, plain set stats; no combat buffs), as
+    # Fribbels does for a memosprite's base stats (Garmentmaker's SPD = 35% of Aglaea's character-screen SPD)
+    screen: bool = False
 
     def __repr__(self):
-        return f"Scale({self.src!r}, {self.ratio!r}, above={self.above}, step={self.step}, cap={self.cap})"
+        return (f"Scale({self.src!r}, {self.ratio!r}, above={self.above}, step={self.step}, cap={self.cap}"
+                f"{', screen=True' if self.screen else ''})")
 
 
 # ---------------------------------------------------------------------------------------------------------------

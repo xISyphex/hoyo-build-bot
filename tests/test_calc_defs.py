@@ -19,6 +19,10 @@ from bot.calc.defs.characters.jing_yuan import lightning_lord_order
 from bot.calc.model import AshHit, Enemies, EnemiesAtLeast, TeamEidolon, TeamHas, ashblazing_stacks
 
 
+def node_sum(gd: GameData, cid: str, variant: int, key: str) -> float:
+    return sum(n.get(key, 0.0) for n in gd.stat_nodes(cid, variant).values())
+
+
 def per_use(ev) -> dict[str, float]:
     return {a["key"]: a["per_use"] for a in ev.abilities}
 
@@ -151,6 +155,27 @@ class Characters(unittest.TestCase):
             hit = next(a for a in ev.abilities if a["key"] == "fua")["hits"][0]
             expected = (ev.stats["atk"] + b * 0.06 * (k + 1) / 2) * talent * k
             self.assertAlmostEqual(hit["base"], expected, places=6)
+
+    def test_aglaea_garmentmaker_spd(self):
+        """Aglaea A2: + 360% of Garmentmaker's SPD, whose base is 35% of Aglaea's character-screen SPD (a Scale with
+        screen=True: her Ultimate's SPD% does not count) plus its SPD stacks; E6 tiers read Garmentmaker's SPD."""
+        boots = Relic(uid="feet", set_id="108", slot="Feet", rarity=5, level=15, main="spd", main_value=25.032)
+        gd = self.gd
+        screen = gd.base_stats("1402", 80, 6)["spd"] + 25.032 + node_sum(gd, "1402", 0, "spd")
+        stack = gd.skill_params("1140203", 7)[0]  # E3 raises the memosprite Talent to Lv. 7
+        # Garmentmaker's SPD with 2 / 3 / 4 / 6 stacks: 158.9 / 216.1 / 273.3 / 387.7 -> E6 tier 0 / 10 / 30 / 60%
+        for stacks, tier in ((2, 0.0), (3, 0.1), (4, 0.3), (6, 0.6)):
+            req = {"character": {"id": "1402", "eidolon": 6}, "speed": False,
+                   "toggles": {"main.char.memoSpdStacks": stacks}}
+            ev = evaluate(self.assets, req, [boots])
+            vals = {}
+            for e in ev.effects:
+                vals[e["source"]] = vals.get(e["source"], 0.0) + e["value"] * bool(e["active"])
+            self.assertGreater(ev.stats["spd"], screen)  # the Ultimate's SPD% is a combat buff
+            self.assertAlmostEqual(vals["Trace A2 (Garmentmaker base SPD)"], 3.6 * 0.35 * screen, places=6)
+            memo = 0.35 * screen + stacks * stack
+            self.assertEqual(0.6 if memo >= 320 else 0.3 if memo >= 240 else 0.1 if memo >= 160 else 0.0, tier)
+            self.assertAlmostEqual(vals.get("E6", 0.0) - 0.20, tier, places=9)  # E6 also gives 20% RES PEN
 
 
 if __name__ == "__main__":
