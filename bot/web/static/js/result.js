@@ -14,7 +14,9 @@ function relicCard(relic, mainId) {
       h("span", {}, s.name, s.rolls > 1 ? h("span", { class: "rolls", title: `${s.rolls} rolls`, text: `×${s.rolls}` }) : null),
       h("span", { class: "v", text: s.value })))),
     h("div", { class: `relic-owner${moved ? " moved" : ""}`, title: relic.set_name },
-      moved ? `From ${relic.owner_name}` : "Already theirs", " · ", relic.set_name));
+      relic.source === "import" ? h("span", { class: "tag import", text: "Import" }) : null,
+      !moved ? "Already theirs" : relic.owner ? `From ${relic.owner_name || "another character"}` : "From inventory",
+      " · ", relic.set_name));
 }
 
 export function number(value) {

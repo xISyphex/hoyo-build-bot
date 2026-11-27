@@ -301,6 +301,10 @@ input:invalid { border-color: var(--bad); }
 .relic-subs .rolls { color: var(--faint); font-size: 11px; margin-left: 4px; }
 .relic-owner { margin-top: 6px; font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .relic-owner.moved { color: var(--gold); }
+.relic-owner .tag.import { margin: 0 6px 0 0; padding: 0 4px; font-size: 10px; color: var(--holo); border-color: var(--line); }
+.import-status { margin: 0 0 8px; color: var(--dim); }
+.import-status .bad { color: var(--bad); }
+.import-status b { color: var(--holo); font-family: var(--head); font-size: 15px; }
 
 .stats { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
 .stats caption { text-align: left; }

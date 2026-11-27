@@ -122,6 +122,17 @@
           </fieldset>
         </div>
         <div class="field">
+          <span class="label" id="l-import">Relic inventory</span>
+          <p class="hint import-status" id="import-status" aria-live="polite" aria-describedby="l-import"></p>
+          <div class="row-actions">
+            <button type="button" class="btn small" id="import-pick">Import relics</button>
+            <button type="button" class="btn ghost small" id="import-clear" hidden>Clear import</button>
+            <input type="file" id="import-file" accept=".json,application/json" hidden>
+          </div>
+          <p class="hint">HoYoLAB and the showcase only show what your characters wear. For all your relics, scan them with
+            the Fribbels optimizer's relic scanner (Kelz scanner or Reliquary Archiver) and pick the <code>.json</code> file it exports.</p>
+        </div>
+        <div class="field">
           <span class="label" id="l-exclude">Keep these characters' relics on them</span>
           <div class="chips" id="exclude-chips" aria-describedby="l-exclude"></div>
           <button type="button" class="btn ghost small" id="exclude-add" aria-haspopup="dialog">Add a character</button>

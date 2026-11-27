@@ -560,8 +560,64 @@ function wire() {
     updateGo();
   });
   $("optimize").addEventListener("click", optimize);
+  $("import-pick").addEventListener("click", () => $("import-file").click());
+  $("import-file").addEventListener("change", (event) => importFile(event.target.files[0]));
+  $("import-clear").addEventListener("click", clearImport);
   $("toggles-reset").addEventListener("click", () => { S.toggles = {}; scheduleToggles(0); });
   $("retry").addEventListener("click", start);
+}
+
+// ---- relic import -------------------------------------------------------------------------------------------------
+
+const IMPORT_LIMIT = 5 * 1024 * 1024;
+
+function renderImport(message) {
+  const box = clear($("import-status"));
+  const info = S.session.import;
+  const worn = S.session.relics.filter((r) => r.source !== "import").length;
+  if (message) box.append(message);
+  else if (info) {
+    box.append(h("b", { text: `${info.imported.toLocaleString("en-US")} imported` }), ` + ${worn} worn relics.`,
+      info.duplicates ? ` ${info.duplicates} already worn by your characters counted once.` : "",
+      info.skipped ? ` ${info.skipped} couldn't be read and ${info.skipped === 1 ? "was" : "were"} skipped.` : "");
+  } else {
+    box.append(`Using the ${worn} relics your characters wear.`);
+  }
+  $("import-clear").hidden = !info;
+}
+
+function relicsChanged(data) {
+  S.session.relics = data.relics;
+  S.session.import = data.import;
+  renderImport();
+  sessionLine();
+  scheduleToggles();
+}
+
+async function importFile(file) {
+  if (!file) return;
+  if (file.size > IMPORT_LIMIT) return renderImport(h("span", { class: "bad", text: "That file is over 5 MB; it can't be a relic export." }));
+  renderImport(`Reading ${file.name}…`);
+  $("import-pick").disabled = true;
+  try {
+    const text = await file.text();
+    relicsChanged(await api("relics/import", { token, method: "POST", raw: text }));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return expired();
+    renderImport(h("span", { class: "bad", text: (error.body && error.body.error) || "The import failed. Try again." }));
+  } finally {
+    $("import-pick").disabled = false;
+    $("import-file").value = "";
+  }
+}
+
+async function clearImport() {
+  try {
+    relicsChanged(await api("relics/import", { token, method: "DELETE" }));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return expired();
+    renderImport(h("span", { class: "bad", text: (error.body && error.body.error) || "Couldn't clear the import. Try again." }));
+  }
 }
 
 function sessionLine() {
@@ -601,6 +657,7 @@ async function start() {
   renderSets();
   renderExclude();
   renderTeam();
+  renderImport();
   updateGo();
   sessionLine();
   setInterval(sessionLine, 60000);
