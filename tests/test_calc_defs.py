@@ -11,6 +11,7 @@ import unittest
 from contextlib import contextmanager
 from unittest import mock
 
+from test_calc_engine import DEF_80_VS_95, base_atk
 from test_parsers import load_assets
 
 from bot.calc import Relic, evaluate, registry
@@ -186,6 +187,87 @@ class Characters(unittest.TestCase):
             mult[n] = ult["base"] / ev.stats["atk"]
         self.assertAlmostEqual(mult[1] - mult[3], 4.00 - 1.40, places=9)
         self.assertAlmostEqual(mult[3], mult[5], places=9)
+
+
+
+class FribbelsFixtures(unittest.TestCase):
+    """Numbers from Fribbels' own tests (src/lib/simulations/tests/statSim/statSim.test.ts) and hand calculations."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.assets = load_assets()
+        cls.gd = GameData(cls.assets)
+
+    def test_acheron_character_screen_matches_fribbels(self):
+        """'Acheron sim' (E6 S5 Along the Passing Shore, Pioneer 4pc + Izumo, CRIT DMG / ATK% / Lightning / ATK% mains,
+        testStatSpread(): 10 max rolls of every substat): Fribbels' character-screen (BASIC) numbers. Its combat
+        numbers need Jiaoqiu and Fu Xuan, which have no definition here, so only the screen is compared; the
+        combat toggles of the sets, the light cone and Acheron are turned off so the stats are the screen's."""
+        roll = {"atk%": 0.0432, "def%": 0.054, "hp%": 0.0432, "spd": 2.6, "cr": 0.0324, "cd": 0.0648, "ehr": 0.0432,
+                "res": 0.0432, "be": 0.0648}
+        relics = [Relic("head", "117", "Head", 5, 15, "hp", 705.6, {k: 10 * v for k, v in roll.items()}),
+                  Relic("hands", "117", "Hands", 5, 15, "atk", 352.8),
+                  Relic("body", "117", "Body", 5, 15, "cd", 0.648),
+                  Relic("feet", "117", "Feet", 5, 15, "atk%", 0.432),
+                  Relic("sphere", "314", "Planar Sphere", 5, 15, "dmg_lightning", 0.3888),
+                  Relic("rope", "314", "Link Rope", 5, 15, "atk%", 0.432)]
+        req = {"character": {"id": "1308", "eidolon": 6, "light_cone": {"id": "23024", "rank": 5}}, "speed": False,
+               "toggles": {"main.set.117.value": -1, "main.set.314.enabled": 0, "main.char.thunderCoreStacks": 0,
+                           "main.char.e1EnemyDebuffed": 0}}
+        st = evaluate(self.assets, req, relics).stats
+        fribbels = {"atk": 3948.1425781, "def": 1283.574585, "hp": 3832.8474121, "spd": 127, "cr": 0.414,
+                    "cd": 2.6359999, "ehr": 0.432, "res": 0.432, "be": 0.648, "dmg_lightning": 0.4688}
+        for k, v in fribbels.items():
+            self.assertAlmostEqual(st[k], v, delta=max(1e-4, abs(v) * 1e-6), msg=k)
+
+    def test_acheron_ultimate_by_hand(self):
+        """Acheron E0, no light cone or relics, alone (no Nihility teammates: no A4 multiplier), Speed off."""
+        gd = self.gd
+        ult, talent, a6 = gd.skill_params("130803", 10), gd.skill_params("130804", 10), gd.major_traces("1308", 0)[3]
+        a6 = a6["params"][0]
+        ev = evaluate(self.assets, {"character": {"id": "1308"}, "speed": False}, [])
+        atk = base_atk(gd, "1308", 0)
+        self.assertAlmostEqual(ev.stats["atk"], atk, places=6)
+        # 3 Rainblades + 3 Crimson Knot removals + 1 per knot (9 stacks) + Stygian Resurge + 6 A6 Thunder Core hits
+        mult = 3 * ult[0] + 3 * ult[1] + 9 * ult[1] + ult[2] + 6 * a6[4]
+        self.assertAlmostEqual(mult, 3 * 0.24 + 12 * 0.15 + 1.20 + 6 * 0.25)
+        # DMG: A6 30% x 3 stacks + 8% Lightning nodes; RES: weak (0) - Talent's 20% RES PEN on the Ultimate
+        dmg = 1 + a6[0] * 3 + node_sum(gd, "1308", 0, "dmg_lightning")
+        crit = 1 + 0.05 * (0.5 + node_sum(gd, "1308", 0, "cd"))
+        expected = atk * mult * dmg * crit * 0.9 * DEF_80_VS_95 * (1 + talent[1])
+        self.assertAlmostEqual(per_use(ev)["ult"], expected, places=4)
+
+    def test_firefly_enhanced_skill_by_hand(self):
+        """Firefly E0, Complete Combustion, enemy broken: the enhanced Skill's crit hit is (200% + 20% x BE) x ATK,
+        with BE (capped at 360%) = nodes + A2 + a BE rope; broken enemy: no 0.9."""
+        rope = Relic(uid="rope", set_id="316", slot="Link Rope", rarity=5, level=15, main="be", main_value=0.648)
+        gd = self.gd
+        ev = evaluate(self.assets, {"character": {"id": "1310"}, "speed": False}, [rope])
+        enh = gd.skill_params("1131009", 10)
+        be = node_sum(gd, "1310", 1, "be") + gd.major_traces("1310", 1)[1]["params"][0][0] + 0.648
+        self.assertAlmostEqual(ev.stats["be"], be, places=9)
+        atk = base_atk(gd, "1310", 1)
+        crit = 1 + 0.05 * (0.5 + node_sum(gd, "1310", 1, "cd"))
+        expected = atk * (enh[0] + enh[4] * min(be, enh[6])) * crit * DEF_80_VS_95
+        hit = next(a for a in ev.abilities if a["key"] == "skill")["hits"][0]
+        self.assertEqual(hit["func"], "crit")
+        self.assertAlmostEqual(hit["damage"], expected, places=4)
+
+    def test_robin_concerto_by_hand(self):
+        """Robin: as the main character her score is the Concerto ATK buff (22.8% of her ATK + 200 at Lv. 10); as
+        Seele's teammate she adds 22.8% x 4500 (teammateATKValue) + 200 ATK, 50% DMG (Skill) and 20% CRIT DMG
+        (Talent) to the reworked Seele's Skill."""
+        gd = self.gd
+        ult, skill, talent = (gd.skill_params(f"13090{n}", 10) for n in (3, 2, 4))
+        ev = evaluate(self.assets, {"character": {"id": "1309"}, "speed": False}, [])
+        self.assertAlmostEqual(ev.total, ult[0] * base_atk(gd, "1309", 0) + ult[2], places=6)
+        ev = evaluate(self.assets, {"character": {"id": "1102"}, "teammates": [{"id": "1309"}], "speed": False}, [])
+        atk = base_atk(gd, "1102", 1) + ult[0] * 4500 + ult[2]
+        self.assertAlmostEqual(ev.stats["atk"], atk, places=6)
+        dmg = 0.5 * 3 + gd.skill_params("1110204", 10)[0] + skill[0]
+        crit = 1 + 0.05 * (0.5 + node_sum(gd, "1102", 1, "cd") + talent[0])
+        expected = atk * gd.skill_params("1110202", 10)[0] * (1 + dmg) * crit * 0.9 * DEF_80_VS_95 * 1.25
+        self.assertAlmostEqual(per_use(ev)["skill"], expected, places=4)
 
 
 if __name__ == "__main__":
