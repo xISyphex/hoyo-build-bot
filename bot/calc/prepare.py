@@ -237,8 +237,9 @@ def prepare(assets, req, set_ids=()) -> Prepared:
     for key in dict.fromkeys(char.rotation):
         ab = char.abilities[key]
         hits = [h for h in (resolve_hit(h, main_ctx, element, key) for h in ab.hits) if h is not None]
-        if ab.ashblazing:
-            stacks = ashblazing_stacks(ab.ashblazing, req.enemy.count)
+        order = ab.ashblazing(main_ctx) if callable(ab.ashblazing) else ab.ashblazing
+        if order:
+            stacks = ashblazing_stacks(order, req.enemy.count)
             for h in hits:
                 if h.tags & Tag.FUA:
                     h.ashblazing = stacks

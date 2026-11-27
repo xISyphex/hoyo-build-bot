@@ -23,8 +23,10 @@ DEFINITION = CharacterDef(
         "basic": Ability("basic", basic_hits(Tag.BASIC)),
         "skill": Ability("skill", [], turn=False),  # draws tiles; the turn does not end
         "ult": Ability("ult", [Hit("crit", Tag.ULT, atk=P("ult", 0), toughness=20)]),
-        # E4 "Self-Sufficer": a Follow-up ATK copying the (enhanced) Basic ATK; Ashblazing order: one blast hit
-        "fua": Ability("fua", basic_hits(Tag.FUA, Eidolon(4)), ashblazing=[AshHit("blast", 1.0)]),
+        # E4 "Self-Sufficer": a Follow-up ATK copying the (enhanced) Basic ATK; Ashblazing order: one blast hit, or
+        # one single-target hit when the Basic ATK is not enhanced
+        "fua": Ability("fua", basic_hits(Tag.FUA, Eidolon(4)),
+                       ashblazing=lambda ctx: [AshHit("blast" if ctx.toggle("basicEnhanced") else "single")]),
         "break": Ability("break", [Hit("break", Tag.BREAK)]),
     },
     effects=[

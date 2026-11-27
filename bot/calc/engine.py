@@ -167,9 +167,11 @@ class RScale:
     step: float | None
     cap: float | None
     convertible: bool
+    screen: bool = False
 
-    def value(self, stats, conv):
-        x = (conv if self.convertible else stats)[self.src] - self.above
+    def value(self, stats, conv, screen=None):
+        src = screen if self.screen and screen is not None else (conv if self.convertible else stats)
+        x = src[self.src] - self.above
         if self.step:
             v = self.ratio * np.floor(np.maximum(0.0, x) / self.step + 1e-9)
         else:
@@ -336,7 +338,7 @@ class Prepared:
             for k in conv:
                 conv[k] = conv[k] - unconv[k]
             stats, conv_stats = self._totals(full, self.base), self._totals(conv, self.base)
-            new = [self._dyn_value(e, stats, conv_stats, counts) for e in dyn_self]
+            new = [self._dyn_value(e, stats, conv_stats, counts, basic_totals) for e in dyn_self]
             if all(np.array_equal(np.asarray(a), np.asarray(b)) for a, b in zip(new, dyn_vals)):
                 break
             dyn_vals = new
@@ -356,7 +358,7 @@ class Prepared:
         values = []
         for e in self.effects:
             if e.dynamic:
-                values.append(self._dyn_value(e, stats_self, conv_self, counts))
+                values.append(self._dyn_value(e, stats_self, conv_self, counts, basic_totals))
             else:
                 values.append(e.value * self._gate(e, counts))
         entities = {"self": (acc_self, stats_self, self.base)}
@@ -392,8 +394,8 @@ class Prepared:
             damage[key] = total
         return stats_self, damage, values, details, entities
 
-    def _dyn_value(self, e: REffect, stats, conv, counts):
-        v = e.scale.value(stats, conv) if e.scale is not None else e.value
+    def _dyn_value(self, e: REffect, stats, conv, counts, screen=None):
+        v = e.scale.value(stats, conv, screen) if e.scale is not None else e.value
         if e.conds:
             v = v * self._cond_mask(e.conds, stats)
         return v * self._gate(e, counts)
@@ -587,7 +589,7 @@ def resolve_effect(e: Effect, ctx: Ctx, role: str, owner_label: str, has_memo: b
     if isinstance(e.value, Scale):
         s = e.value
         scale = RScale(s.src, resolve(s.ratio, ctx), resolve(s.above, ctx), resolve(s.step, ctx), resolve(s.cap, ctx),
-                       s.convertible)
+                       s.convertible, s.screen)
     else:
         value = resolve(e.value, ctx)
         if value == 0 and not dynamic:
