@@ -177,6 +177,16 @@ class Characters(unittest.TestCase):
             self.assertEqual(0.6 if memo >= 320 else 0.3 if memo >= 240 else 0.1 if memo >= 160 else 0.0, tier)
             self.assertAlmostEqual(vals.get("E6", 0.0) - 0.20, tier, places=9)  # E6 also gives 20% RES PEN
 
+    def test_the_herta_e6_by_enemy_count(self):
+        """The Herta E6: the Ultimate multiplier gains 400% against one enemy, 140% otherwise (Fribbels)."""
+        mult = {}
+        for n in (1, 3, 5):
+            ev = self.ev("1401", 6, enemies=n)
+            ult = next(a for a in ev.abilities if a["key"] == "ult")["hits"][0]
+            mult[n] = ult["base"] / ev.stats["atk"]
+        self.assertAlmostEqual(mult[1] - mult[3], 4.00 - 1.40, places=9)
+        self.assertAlmostEqual(mult[3], mult[5], places=9)
+
 
 if __name__ == "__main__":
     unittest.main()

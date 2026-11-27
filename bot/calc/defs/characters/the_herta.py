@@ -2,7 +2,7 @@
 # src/lib/conditionals/character/1400/TheHerta.ts, branch main as of 2026-11-16. Numbers re-pointed to game data params.
 """The Herta. Skill 140109 is the enhanced Skill ("Hear Me Out")."""
 
-from ...model import (Ability, AshHit, CharacterDef, Call, Effect, Eidolon, Hit, IfV, Not, On, P, T, Tag, TeamPath,
+from ...model import (Ability, AshHit, CharacterDef, Call, Effect, Eidolon, EnemiesAtLeast, Hit, IfV, Not, On, P, T, Tag, TeamPath,
                       Tog, TogAtLeast, Toggle, Trace)
 
 ENH = On("enhancedSkill")
@@ -31,9 +31,10 @@ DEFINITION = CharacterDef(
             Hit("crit", Tag.SKILL, atk=P("skill", 0) * 3, toughness=20, when=Not(ENH)),
             Hit("crit", Tag.SKILL, atk=ENH_SCALING, toughness=25, when=ENH),
         ]),
-        # A6: +1% per Answer stack; E6: +400% against one enemy (Fribbels: 4.00 for one enemy, 1.40 otherwise)
+        # A6: +1% per Answer stack; E6: +400% against one enemy, else +140% (Fribbels skips the 2-enemy 250%)
         "ult": Ability("ult", [Hit("crit", Tag.ULT, atk=P("ult", 0) + T(3, 0) * Tog("totalInterpretationStacks")
-                                   + IfV(Eidolon(6) & On("e6Buffs"), 4.00), toughness=20)],
+                                   + IfV(Eidolon(6) & On("e6Buffs"), IfV(~EnemiesAtLeast(2), 4.00, 1.40)),
+                                   toughness=20)],
                        ashblazing=[AshHit("aoe", 1.0)]),
         "break": Ability("break", [Hit("break", Tag.BREAK)]),
     },
@@ -47,6 +48,7 @@ DEFINITION = CharacterDef(
         Effect("res_pen", 0.20, element="Ice", when=Eidolon(6) & On("e6Buffs"), source="E6"),
         Effect("cd", T(2, 0), target="team", when=Trace(2) & On("eruditionTeammate") & TeamPath("Erudition", 2),
                source="Trace A4"),
+        # Fribbels gives E4's SPD to The Herta only; here it reaches the main character when Erudition (game text)
         Effect("spd%", Call(main_is_erudition, "0.12 when the main character is Erudition"), target="team",
                when=Eidolon(4) & On("e4EruditionSpdBuff"), source="E4"),
     ],
@@ -61,5 +63,4 @@ DEFINITION = CharacterDef(
         Toggle("e6Buffs", default=1, text="E6: RES PEN and Ultimate multiplier"),
     ],
     rotation=["skill", "ult", "skill", "skill"],
-    notes=["E6's Ultimate multiplier is counted for one enemy (+400%); the definitions can't read the enemy count."],
 )
