@@ -353,7 +353,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
             resp = await self.post("optimize", self.config())
         finally:
             web.engine.Run = original
-        self.assertEqual((resp.status, (await resp.json())["cancelled"]), (409, True))
+        self.assertEqual((resp.status, await resp.json()), (200, {"cancelled": True}))
         self.assertFalse(self.session.busy)
         # a finished run reports where it got to
         self.session.calls.clear()

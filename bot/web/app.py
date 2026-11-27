@@ -230,7 +230,7 @@ async def run_optimize(request: web.Request) -> web.StreamResponse:
     except engine.EngineError as exc:
         return error(422, str(exc))
     except engine.Cancelled:
-        return error(409, "cancelled", cancelled=True)
+        return web.json_response({"cancelled": True})  # not an error: the player asked for it
     finally:
         session.busy = False
     return web.json_response(result)
