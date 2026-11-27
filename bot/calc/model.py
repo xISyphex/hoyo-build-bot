@@ -603,7 +603,9 @@ class Ability:
     hits: list[Hit]
     name: str = ""
     turn: bool | None = None  # ends the character's own turn (default: basic and skill do)
-    ashblazing: list[AshHit] | None = None  # FUA hit order, when the kit has FUA hits
+    # FUA hit order, when the kit has FUA hits; or a function of the context returning it, when the order depends
+    # on a toggle (Herta: one hit per Talent stack): ``lambda ctx: [AshHit("aoe")] * int(ctx.toggle("fuaStacks"))``
+    ashblazing: list[AshHit] | Callable | None = None
 
 
 @dataclass

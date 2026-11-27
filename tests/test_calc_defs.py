@@ -13,7 +13,7 @@ from unittest import mock
 
 from test_parsers import load_assets
 
-from bot.calc import evaluate, registry
+from bot.calc import Relic, evaluate, registry
 from bot.calc.gamedata import GameData
 from bot.calc.model import Enemies, EnemiesAtLeast, TeamEidolon, TeamHas
 
@@ -112,6 +112,21 @@ class Characters(unittest.TestCase):
         # below E6 the hits do not exist
         e5 = per_use(self.ev("1003", 5))
         self.assertAlmostEqual(e5["ult"], per_use(self.ev("1003", 5, toggles=off))["ult"], places=9)
+
+    def test_herta_ashblazing_follows_stacks(self):
+        """Herta: one Follow-up hit per Talent stack, and the Ashblazing Grand Duke order has as many AoE hits (an
+        Ability.ashblazing function of the toggles): k hits on 1 enemy average (1 + ... + k) / k = (k + 1) / 2 stacks."""
+        ash = [Relic(uid=s, set_id="115", slot=s, rarity=5, level=15, main=m, main_value=v)
+               for s, m, v in (("Head", "hp", 705.6), ("Hands", "atk", 352.8), ("Body", "hp%", 0.432),
+                               ("Feet", "hp%", 0.432))]
+        b = self.gd.base_stats("1013", 80, 6)["atk"]
+        talent = self.gd.skill_params("101304", 10)[1]
+        for k in (1, 2, 5):
+            req = {"character": {"id": "1013"}, "speed": False, "toggles": {"main.char.fuaStacks": k}}
+            ev = evaluate(self.assets, req, ash)
+            hit = next(a for a in ev.abilities if a["key"] == "fua")["hits"][0]
+            expected = (ev.stats["atk"] + b * 0.06 * (k + 1) / 2) * talent * k
+            self.assertAlmostEqual(hit["base"], expected, places=6)
 
 
 if __name__ == "__main__":

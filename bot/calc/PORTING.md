@@ -51,6 +51,7 @@ To find an index, dump the skill: `GameData(assets).skill_params("1110202", 10)`
 | `comboTurnAbilities` | `rotation=[...]` without the leading NULL; START_/END_/WHOLE_ prefixes dropped |
 | `initializeConfigurations: enemyWeaknessBroken = true` | `broken_when=On(...)` |
 | `ashblazingMulti([single(a), aoe(b), ...])` | `Ability(..., ashblazing=[AshHit("single", a), AshHit("aoe", b)])` |
+| a hit order that depends on a toggle (Herta's `fuaStacks` hits) | `ashblazing=lambda ctx: [AshHit("aoe")] * int(ctx.toggle("fuaStacks"))` |
 
 Conditions: `Eidolon(n)`, `Trace(n)`, `On(toggle)`, `TogAtLeast`, `TeamPath(path, n)`, `SamePath(n)`,
 `SameElement()`, `MainHasMemo()`, `OwnerIs(id)`, `Broken()`, `TeamHas(id, eidolon=0)`, `EnemiesAtLeast(n)`,
