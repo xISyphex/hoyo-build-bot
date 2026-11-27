@@ -10,6 +10,14 @@ E6 = Eidolon(6) & On("e6Buffs")
 FUA_ATK = P("talent", 0) + IfV(E6, 1.40)
 FUA_TOUGH = 5 + IfV(Eidolon(4), 5)
 
+
+
+def _ult_hits(broken: bool) -> list[AshHit]:
+    """Fribbels' Ultimate hit order: 6 Blitz/Skyward hits (split 10/90 on a broken target) and the final hit."""
+    each = [AshHit("single", 0.1285 * 0.1), AshHit("single", 0.1285 * 0.9)] if broken else [AshHit("single", 0.1285)]
+    return each * 6 + [AshHit("single", 0.2285)]
+
+
 DEFINITION = CharacterDef(
     id="1220",
     name="Feixiao",
@@ -20,8 +28,7 @@ DEFINITION = CharacterDef(
         "ult": Ability("ult", [Hit("crit", Tag.ULT | Tag.FUA,
                                    atk=6 * (P("ult", 0, sid=BLITZ) + P("ult", 1, sid=BLITZ)) + P("ult", 0),
                                    toughness=30)],
-                       ashblazing=[h for _ in range(6) for h in (AshHit("single", 0.01285), AshHit("single", 0.11565))]
-                       + [AshHit("single", 0.2285)]),
+                       ashblazing=lambda ctx: _ult_hits(bool(ctx.toggle("weaknessBrokenUlt")))),
         # E6: the Talent's Follow-up ATK also counts as Ultimate DMG
         "fua": Ability("fua", [Hit("crit", Tag.FUA, atk=FUA_ATK, toughness=FUA_TOUGH, when=~E6),
                                Hit("crit", Tag.FUA | Tag.ULT, atk=FUA_ATK, toughness=FUA_TOUGH, when=E6)],
@@ -50,5 +57,4 @@ DEFINITION = CharacterDef(
     ],
     rotation=["ult", "skill", "fua", "fua", "ult", "skill", "fua", "fua"],
     broken_when=On("weaknessBrokenUlt"),
-    notes=["Ashblazing Grand Duke stacks of the Ultimate follow Fribbels' Weakness Broken hit order."],
 )

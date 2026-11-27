@@ -22,7 +22,9 @@ DEFINITION = CharacterDef(
                 label="Intuit: Cull"),
             Hit("crit", Tag.FUA, atk=P("ult", 0), toughness=20, when=SLASH, label="Intuit: Slash"),
             Hit("crit", Tag.FUA, atk=P("talent", 0), toughness=10, when=~BLOCK, label="Counter"),
-        ], ashblazing=[AshHit("aoe", 0.12)] * 7 + [AshHit("aoe", 0.16)]),
+        ], ashblazing=lambda ctx: ([AshHit("aoe", 0.12)] * 7 + [AshHit("aoe", 0.16)]
+                                              if ctx.toggle("blockActive") and ctx.toggle("ultCull")
+                                              else [AshHit("aoe", 1.0)])),
         "break": Ability("break", [Hit("break", Tag.BREAK)]),
     },
     effects=[
@@ -49,7 +51,6 @@ DEFINITION = CharacterDef(
         Toggle("e6Buffs", default=1, text="E6: CRIT Rate and RES PEN"),
     ],
     rotation=["skill", "fua", "fua"],
-    notes=["Ashblazing Grand Duke stacks are counted for Intuit: Cull's hit order whatever the switches say.",
-           "Cull extra hits default to 6 whatever the eidolon (Fribbels: 9 at E1).",
+    notes=["Cull extra hits default to 6 whatever the eidolon (Fribbels: 9 at E1).",
            "Fribbels' combo starts with her Ultimate, which deals no damage itself; it is left out of the rotation."],
 )

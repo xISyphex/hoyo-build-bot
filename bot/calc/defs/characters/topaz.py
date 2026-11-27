@@ -9,7 +9,8 @@ from ...model import (Ability, AshHit, CharacterDef, Effect, Eidolon, Hit, IfV, 
 ENH = On("numbyEnhancedState")
 BONANZA = IfV(ENH, P("ult", 0))
 # Fribbels' Ashblazing stacks: 7 hits for a Follow-up ATK, 10 in Windfall Bonanza!
-FUA_ASH = [AshHit("single", 1.0)] * 10
+def FUA_ASH(ctx):
+    return [AshHit("single", 1.0)] * (10 if ctx.toggle("numbyEnhancedState") else 7)
 
 DEFINITION = CharacterDef(
     id="1112",
@@ -44,7 +45,6 @@ DEFINITION = CharacterDef(
     ],
     rotation=["basic", "fua", "fua", "skill", "fua", "basic", "fua", "basic", "fua"],
     memo=Memo("Numby", atk_scale=1.0, hp_scale=1.0, def_scale=1.0, spd_flat=80, summon=True),
-    notes=["Ashblazing Grand Duke stacks are counted for Windfall Bonanza!'s 10 hits (Fribbels: 7 without it).",
-           "Her Basic ATK always counts as a Follow-up ATK (A2), as in Fribbels.",
+    notes=["Her Basic ATK always counts as a Follow-up ATK (A2), as in Fribbels.",
            "A4 needs the target's Fire Weakness, which is a switch here."],
 )
