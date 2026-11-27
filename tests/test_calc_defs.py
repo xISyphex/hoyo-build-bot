@@ -6,17 +6,28 @@ comments, so a wrong index or a missing condition in a definition shows up here.
 
 from __future__ import annotations
 
+import dataclasses
 import unittest
+from contextlib import contextmanager
+from unittest import mock
 
 from test_parsers import load_assets
 
-from bot.calc import evaluate
+from bot.calc import evaluate, registry
 from bot.calc.gamedata import GameData
 from bot.calc.model import Enemies, EnemiesAtLeast, TeamEidolon, TeamHas
 
 
 def per_use(ev) -> dict[str, float]:
     return {a["key"]: a["per_use"] for a in ev.abilities}
+
+
+@contextmanager
+def rotation(cid: str, rot: list[str]):
+    """Scores character `cid` with another combo (to look at an ability its default combo does not use)."""
+    defs = registry.characters()
+    with mock.patch.dict(defs, {cid: dataclasses.replace(defs[cid], rotation=rot)}):
+        yield
 
 
 class _Ctx:
@@ -74,6 +85,21 @@ class Characters(unittest.TestCase):
         self.assertGreater(g0["unique"], 0.0)
         self.assertAlmostEqual(g5["unique"] / g0["unique"], 4.40 / 4.00, places=9)  # Fribbels' joint FUA literals
         self.assertAlmostEqual(g0["skill"], p1["skill"], places=9)
+
+    def test_asta_scored_and_skill_bounces(self):
+        """Asta: scored with Fribbels' fallback combo (one Basic ATK); her Skill is #1 plus 4 (E1: 5) extra hits of #1
+        on random enemies, split over the enemies."""
+        ev = self.ev("1009")
+        self.assertGreater(ev.total, 0.0)
+        self.assertEqual([a["key"] for a in ev.abilities], ["basic"])
+        # Basic ATK: ATK (with her own Talent's 5 Charging stacks) x 100% at Lv. 6
+        basic = next(a for a in ev.abilities if a["key"] == "basic")["hits"][0]
+        self.assertAlmostEqual(basic["base"], ev.stats["atk"] * self.gd.skill_params("100901", 6)[0], places=6)
+        with rotation("1009", ["skill"]):
+            s = {(e, n): per_use(self.ev("1009", eidolon=e, enemies=n))["skill"] for e in (0, 1) for n in (1, 3, 5)}
+        self.assertAlmostEqual(s[(0, 3)] / s[(0, 1)], (1 + 4 / 3) / (1 + 4), places=9)
+        self.assertAlmostEqual(s[(0, 5)] / s[(0, 1)], (1 + 4 / 5) / (1 + 4), places=9)
+        self.assertAlmostEqual(s[(1, 3)] / s[(0, 3)], (1 + 5 / 3) / (1 + 4 / 3), places=9)
 
 
 
