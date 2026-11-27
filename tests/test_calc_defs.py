@@ -101,6 +101,17 @@ class Characters(unittest.TestCase):
         self.assertAlmostEqual(s[(0, 5)] / s[(0, 1)], (1 + 4 / 5) / (1 + 4), places=9)
         self.assertAlmostEqual(s[(1, 3)] / s[(0, 3)], (1 + 5 / 3) / (1 + 4 / 3), places=9)
 
+    def test_himeko_e6_extra_hits(self):
+        """Himeko E6: the Ultimate adds 2 hits of 40% of its multiplier on a random enemy, split over the enemies, so
+        the multiplier is x(1 + 0.8 / enemies); the slider takes it back to x1."""
+        off = {"main.char.e6UltExtraHits": 0}
+        for n in (1, 3, 5):
+            on, none = per_use(self.ev("1003", 6, enemies=n)), per_use(self.ev("1003", 6, enemies=n, toggles=off))
+            self.assertAlmostEqual(on["ult"] / none["ult"], 1 + 2 * 0.40 / n, places=9)
+            self.assertAlmostEqual(on["fua"], none["fua"], places=9)
+        # below E6 the hits do not exist
+        e5 = per_use(self.ev("1003", 5))
+        self.assertAlmostEqual(e5["ult"], per_use(self.ev("1003", 5, toggles=off))["ult"], places=9)
 
 
 if __name__ == "__main__":
