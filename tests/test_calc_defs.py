@@ -87,11 +87,14 @@ class Characters(unittest.TestCase):
         self.assertAlmostEqual(g0["skill"], p1["skill"], places=9)
 
     def test_asta_scored_and_skill_bounces(self):
-        """Asta: scored with Fribbels' fallback combo (one Basic ATK); her Skill is #1 plus 4 (E1: 5) extra hits of #1
-        on random enemies, split over the enemies."""
+        """Asta: scored by SPD as the main character (Fribbels' sort option; she has no combo); her Skill is #1 plus
+        4 (E1: 5) extra hits of #1 on random enemies, split over the enemies."""
         ev = self.ev("1009")
-        self.assertGreater(ev.total, 0.0)
-        self.assertEqual([a["key"] for a in ev.abilities], ["basic"])
+        # SPD: 106 base + her Ultimate's 50 SPD (on by default)
+        self.assertAlmostEqual(ev.total, self.gd.base_stats("1009", 80, 6)["spd"] + self.gd.skill_params("100903", 10)[0])
+        self.assertEqual([a["key"] for a in ev.abilities], ["buff"])
+        with rotation("1009", ["basic"]):
+            ev = self.ev("1009")
         # Basic ATK: ATK (with her own Talent's 5 Charging stacks) x 100% at Lv. 6
         basic = next(a for a in ev.abilities if a["key"] == "basic")["hits"][0]
         self.assertAlmostEqual(basic["base"], ev.stats["atk"] * self.gd.skill_params("100901", 6)[0], places=6)
