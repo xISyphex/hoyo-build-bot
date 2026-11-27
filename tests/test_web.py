@@ -7,6 +7,7 @@ import io
 import json
 import time
 import unittest
+from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -208,7 +209,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         resp = await self.client.get("/api/hsr/session", headers=self.auth)
         self.assertEqual(resp.status, 200)
         data = await resp.json()
-        self.assertEqual(set(data), {"player", "expires_at", "preselect", "characters", "relics"})
+        self.assertEqual(set(data), {"player", "expires_at", "preselect", "characters", "relics", "import"})
         self.assertEqual(data["player"], {"uid": self.uid})
         self.assertEqual(len(data["characters"]), 8)
         self.assertEqual(len(data["relics"]), 48)
@@ -220,7 +221,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(castorice["relics"]), 6)
         relic = next(r for r in data["relics"] if r["id"] == castorice["relics"][0])
         self.assertEqual(set(relic), {"id", "set_id", "set_name", "slot", "rarity", "level", "main", "subs", "icon", "owner",
-                                      "owner_name", "readable"})
+                                      "owner_name", "readable", "source"})
         self.assertEqual((relic["owner"], relic["slot"], relic["set_id"]), ("1407", "Head", self.ids[SAMPLE_SETS[0]]))
         self.assertEqual(set(relic["subs"][0]), {"name", "value", "rolls"})
         self.assertEqual(len({r["id"] for r in data["relics"]}), 48)
@@ -412,13 +413,91 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status, 429)
         self.assertIn("Retry-After", resp.headers)
 
-    async def test_relic_import_placeholder(self):
-        resp = await self.post("relics/import", b'{"relics": []}')
-        self.assertEqual((resp.status, await resp.json()), (501, {"error": "not implemented"}))
-        self.assertEqual((await self.post("relics/import", b"nope")).status, 400)
+    def kelz(self) -> dict:
+        return json.loads((Path(__file__).parent / "fixtures" / "web_kelz_import.json").read_text(encoding="utf-8"))
+
+    async def test_relic_import_and_merge(self):
+        before = await (await self.client.get("/api/hsr/session", headers=self.auth)).json()
+        self.assertIsNone(before["import"])
+        self.assertEqual({r["source"] for r in before["relics"]}, {"enka"})
+        resp = await self.post("relics/import", json.dumps(self.kelz()).encode())
+        self.assertEqual(resp.status, 200, await resp.text())
+        data = await resp.json()
+        info = data["import"]
+        # 7 pieces: one exact copy of Jingliu's Head, her Hands before upgrades (both already in the session), one
+        # with an unknown set (skipped), and 4 new ones
+        self.assertEqual((info["imported"], info["duplicates"], info["skipped"]), (4, 2, 1))
+        self.assertIn("unknown set 999", info["skipped_reasons"][0])
+        imported = [r for r in data["relics"] if r["source"] == "import"]
+        self.assertEqual(len(imported), 4)
+        self.assertEqual(len(data["relics"]), len(before["relics"]) + 4)
+        self.assertTrue(all(r["id"].startswith("k") for r in imported))
+        by_slot = {}
+        for r in imported:
+            by_slot.setdefault(r["slot"], []).append(r)
+        # the Body the file put on Jingliu: the session shows another one there, so it is unequipped now
+        self.assertEqual({r["owner"] for r in by_slot["Body"]}, {None})
+        feet = by_slot["Feet"][0]  # worn by Silver Wolf, who isn't in the showcase
+        self.assertEqual((feet["owner"], feet["owner_name"], feet["main"]), ("1006", "Silver Wolf", {"name": "SPD", "value": "25.0"}))
+        session = await (await self.client.get("/api/hsr/session", headers=self.auth)).json()
+        self.assertEqual(session["import"]["imported"], 4)
+        # the search uses them: the god-roll CRIT DMG Body beats every worn one
+        result = await self.optimize(self.config())
+        body = next(r for r in result["relics"] if r["slot"] == "Body")
+        self.assertEqual((body["source"], body["main"]["name"]), ("import", "CRIT DMG"))
+        # importing again replaces the import; clearing it removes it
+        again = await (await self.post("relics/import", json.dumps(self.kelz()).encode())).json()
+        self.assertEqual(len(again["relics"]), len(data["relics"]))
+        cleared = await self.client.delete("/api/hsr/relics/import", headers=self.auth)
+        self.assertEqual(cleared.status, 200)
+        cleared = await cleared.json()
+        self.assertIsNone(cleared["import"])
+        self.assertEqual([r["id"] for r in cleared["relics"]], [r["id"] for r in before["relics"]])
+        self.session.calls.clear()
+        result = await self.optimize(self.config())
+        self.assertNotIn("import", {r["source"] for r in result["relics"]})
+
+    async def test_relic_import_errors(self):
+        cases = [
+            (b"nope", "isn't JSON"),
+            (b"[]", "isn't a relic file"),
+            (json.dumps({"version": 3, "relics": []}).encode(), "version 3"),
+            (json.dumps({"version": 4, "relics": [{"slot": "Head"}, 5]}).encode(), "No relic in the file could be read"),
+            (json.dumps({"version": 4, "relics": [{}] * 6001}).encode(), "at most 6,000"),
+        ]
+        for body, message in cases:
+            with self.subTest(message):
+                resp = await self.post("relics/import", body)
+                self.assertEqual(resp.status, 400)
+                self.assertIn(message, (await resp.json())["error"])
         resp = await self.post("relics/import", io.BytesIO(b"x" * (5 * 1024 * 1024 + 1)))
         self.assertEqual(resp.status, 413)
+        self.assertEqual((await self.client.post("/api/hsr/relics/import", data=b"{}")).status, 401)
+        self.assertIsNone(self.session.import_info)
+        self.session.busy = True
+        self.assertEqual((await self.post("relics/import", json.dumps(self.kelz()).encode())).status, 409)
+        self.session.busy = False
 
+    def test_import_merge_rules(self):
+        from bot.calc.relics import Relic
+        from bot.web import imports
+
+        def relic(uid, level=15, cr=0.0648, location="", set_id="104", slot="Head", subs=None):
+            return Relic(uid=uid, set_id=set_id, slot=slot, rarity=5, level=level, main="hp", main_value=705.6,
+                         subs=subs or {"cr": cr, "spd": 2.3}, location=location)
+
+        live = [relic("r1", location="1212")]
+        same = relic("relic_1", cr=0.06481, location="")  # the same piece, values within display rounding, unequipped
+        upgraded = relic("relic_2", level=12, cr=0.0324, location="1212")
+        other = relic("relic_3", location="1212", subs={"cd": 0.1})
+        twins = [relic("relic_4", location="", subs={"be": 0.1}), relic("relic_4", location="", subs={"be": 0.1})]
+        kept, dupes = imports.merge([same, upgraded, other, *twins], [{"_uid": "x"}] * 5, live)
+        self.assertEqual(dupes, 2)
+        self.assertEqual([r.location for r, _ in kept], ["", "", ""])  # the other Head moved off Jingliu
+        self.assertEqual(len({r.uid for r, _ in kept}), 3)
+        self.assertEqual(imports.shown("spd", 2.2999999), "2.3")
+        self.assertEqual(imports.shown("cr", 0.06480), "6.4%")
+        self.assertEqual(imports.shown("hp", 705.6), "705")
 
 if __name__ == "__main__":
     unittest.main()

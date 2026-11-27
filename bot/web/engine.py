@@ -226,11 +226,19 @@ def auto_cones(ctx, session: Session, config: dict) -> list[dict]:
 # Running
 
 
-def calc_relics(ctx, session: Session) -> list[calc.Relic]:
-    if "calc_relics" not in session.cache:
+def live_relics(ctx, session: Session) -> list[calc.Relic]:
+    """The relics the session's characters wear (HoYoLAB / Enka), in the engine's format."""
+    if "live_relics" not in session.cache:
         _, ids = inventory(ctx.assets, session)
-        session.cache["calc_relics"] = session_relics(ctx.assets, session.builds, ids,
+        session.cache["live_relics"] = session_relics(ctx.assets, session.builds, ids,
                                                       optimize._id_of(optimize.set_ids(ctx.assets)))
+    return session.cache["live_relics"]
+
+
+def calc_relics(ctx, session: Session) -> list[calc.Relic]:
+    """Every relic the search may use: the worn ones, then the imported ones (already de-duplicated)."""
+    if "calc_relics" not in session.cache:
+        session.cache["calc_relics"] = live_relics(ctx, session) + list(session.imported)
     return session.cache["calc_relics"]
 
 

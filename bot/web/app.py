@@ -5,7 +5,8 @@ Routes:
     GET  /static/...              its CSS, JS and fonts
     GET  /api/hsr/meta            characters, light cones and sets for the pickers (no token needed, cached, ETag)
     GET  /api/hsr/session         the player's characters and relics            (Authorization: Bearer <token>)
-    POST /api/hsr/relics/import   a relic file (not implemented yet: 501)        (Authorization: Bearer <token>)
+    POST /api/hsr/relics/import   a Kelz v4 relic file, replacing the last import (Authorization: Bearer <token>)
+    DELETE /api/hsr/relics/import forget the imported relics                     (Authorization: Bearer <token>)
     POST /api/hsr/optimize        run the search, see bot/web/schema.py           (Authorization: Bearer <token>)
     GET  /api/hsr/optimize/progress  how far the running search got              (Authorization: Bearer <token>)
     POST /api/hsr/optimize/cancel    stop the running search                     (Authorization: Bearer <token>)
@@ -22,8 +23,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import engine, schema
-from .inventory import session_payload
+from . import engine, imports, schema
+from .inventory import forget, session_payload
 from .meta import IMAGE_HOSTS, MetaCache
 from .sessions import Session, SessionStore
 
@@ -155,16 +156,52 @@ async def session_info(request: web.Request) -> web.StreamResponse:
     return response
 
 
+def _import_reply(ctx: WebContext, session: Session) -> web.Response:
+    relics, _ = engine.inventory(ctx.assets, session)
+    return web.json_response({"import": session.import_info, "relics": relics})
+
+
 async def import_relics(request: web.Request) -> web.StreamResponse:
-    _session(request)
+    ctx: WebContext = request.app[CONTEXT]
+    session = _session(request)
     if (request.content_length or 0) > IMPORT_LIMIT:
         return error(413, "request too large", limit=IMPORT_LIMIT)
     body = await request.read()  # the app's client_max_size stops anything over the limit
     try:
-        json.loads(body)
-    except ValueError:
-        return error(400, "the file isn't JSON")
-    return error(501, "not implemented")
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return error(400, "The file isn't JSON. Pick the .json file the relic scanner exported.")
+    if session.busy:
+        return error(409, "an optimize is running; import when it is done")
+    try:
+        relics, raws, skipped = imports.parse_file(data, ctx.assets)
+    except imports.ImportFailed as exc:
+        return error(400, str(exc))
+    session.imported, session.import_entries, session.import_info = [], [], None
+    forget(session)
+    kept, dupes = imports.merge(relics, raws, engine.live_relics(ctx, session))
+    names = {b.character_id: b.name for b in session.builds}
+    gd = engine.GameData(ctx.assets)
+    entries = []
+    for relic, raw in kept:
+        owner = relic.location
+        name = names.get(owner) or ((ctx.meta.character(owner) or {}).get("name") if owner else None)
+        entries.append(imports.entry(relic, raw, gd.set_name(relic.set_id), name))
+    session.imported = [r for r, _ in kept]
+    session.import_entries = entries
+    session.import_info = imports.summary(len(kept), dupes, skipped, str(data.get("source") or ""))
+    forget(session)
+    return _import_reply(ctx, session)
+
+
+async def clear_import(request: web.Request) -> web.StreamResponse:
+    ctx: WebContext = request.app[CONTEXT]
+    session = _session(request)
+    if session.busy:
+        return error(409, "an optimize is running; clear the import when it is done")
+    session.imported, session.import_entries, session.import_info = [], [], None
+    forget(session)
+    return _import_reply(ctx, session)
 
 
 async def _config(request: web.Request, ctx: WebContext) -> dict:
@@ -245,6 +282,7 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_get("/api/hsr/meta", meta)
     app.router.add_get("/api/hsr/session", session_info)
     app.router.add_post("/api/hsr/relics/import", import_relics)
+    app.router.add_delete("/api/hsr/relics/import", clear_import)
     app.router.add_post("/api/hsr/optimize", run_optimize)
     app.router.add_get("/api/hsr/optimize/progress", progress)
     app.router.add_post("/api/hsr/optimize/cancel", cancel)
