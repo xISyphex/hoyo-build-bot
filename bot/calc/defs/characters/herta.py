@@ -16,10 +16,10 @@ DEFINITION = CharacterDef(
         ]),
         "skill": Ability("skill", [Hit("crit", Tag.SKILL, atk=P("skill", 0), toughness=10)]),
         "ult": Ability("ult", [Hit("crit", Tag.ULT, atk=P("ult", 0), toughness=20)]),
-        # Talent: one Follow-up ATK per stack, 5 Toughness each. Ashblazing order: Fribbels' default of 5 AoE hits
+        # Talent: one Follow-up ATK per stack, 5 Toughness each; Ashblazing order: one AoE hit per stack
         "fua": Ability("fua", [Hit("crit", Tag.FUA, atk=P("talent", 1) * Tog("fuaStacks"),
                                    toughness=5 * Tog("fuaStacks"))],
-                       ashblazing=[AshHit("aoe", 0.20)] * 5),
+                       ashblazing=lambda ctx: [AshHit("aoe")] * int(ctx.toggle("fuaStacks"))),
         "break": Ability("break", [Hit("break", Tag.BREAK)]),
     },
     effects=[
@@ -42,6 +42,4 @@ DEFINITION = CharacterDef(
         Toggle("e6UltAtkBuff", default=1, text="E6: ATK after the Ultimate"),
     ],
     rotation=["ult", "fua", "skill", "fua", "skill", "fua"],
-    notes=["The Ashblazing Grand Duke stack order always counts 5 Follow-up hits (Fribbels' default); fewer Talent "
-           "stacks change only the damage, not the stack order."],
 )

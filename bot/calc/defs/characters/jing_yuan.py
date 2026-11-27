@@ -8,6 +8,15 @@ from ...model import (Ability, AshHit, CharacterDef, Effect, Eidolon, Hit, Min, 
 # Lightning-Lord hits that land on the target (Fribbels' talentAttacks, at most 10 = the Talent's max Hits Per Action)
 LL_HITS = Min(Tog("talentAttacks"), P("talent", 5))
 
+
+def lightning_lord_order(ctx) -> list[AshHit]:
+    """Fribbels' getHitMulti: `hits` on the target out of `stacks` Hits Per Action (at least 3, at most 10); with 3 or
+    more enemies each hit elsewhere gives 2 stacks first, then the target's hits count as blast hits."""
+    hits = int(min(10, max(0, ctx.toggle("talentAttacks"))))
+    stacks = int(min(10, max(3, ctx.toggle("talentHitsPerAction"), hits)))
+    misses = 2 * (stacks - hits) if ctx.enemies >= 3 else 0
+    return [AshHit("gain", count=misses)] + [AshHit("blast")] * hits
+
 DEFINITION = CharacterDef(
     id="1204",
     name="Jing Yuan",
@@ -16,11 +25,10 @@ DEFINITION = CharacterDef(
         "basic": Ability("basic", [Hit("crit", Tag.BASIC, atk=P("basic", 0), toughness=10)]),
         "skill": Ability("skill", [Hit("crit", Tag.SKILL, atk=P("skill", 0), toughness=10)]),
         "ult": Ability("ult", [Hit("crit", Tag.ULT, atk=P("ult", 0), toughness=20)]),
-        # Lightning-Lord: 66% per hit on the main target, 5 Toughness per hit. Ashblazing order for 10 hits (Fribbels:
-        # 1 / 2 stacks before the first hit, +1 / +3 per hit with 1 / 3+ enemies, which is a blast hit's count)
+        # Lightning-Lord: 66% per hit on the main target, 5 Toughness per hit
         "fua": Ability("fua", [Hit("crit", Tag.FUA, atk=P("talent", 1) * LL_HITS, toughness=5 * LL_HITS,
                                    label="Lightning-Lord")],
-                       ashblazing=[AshHit("blast", 1.0)] * 10),
+                       ashblazing=lightning_lord_order),
         "break": Ability("break", [Hit("break", Tag.BREAK)]),
     },
     effects=[
@@ -41,5 +49,5 @@ DEFINITION = CharacterDef(
         Toggle("e6FuaVulnerabilityStacks", "slider", default=3, max=3, text="E6: Vulnerability stacks"),
     ],
     rotation=["ult", "skill", "skill", "fua", "skill", "ult", "skill", "fua", "skill", "skill", "fua"],
-    notes=["Ashblazing Grand Duke stacks are counted for 10 Lightning-Lord hits whatever the hit sliders say."],
+    notes=["Fribbels' beta Lightning-Lord enhancement (Ex1: up to 30 hits, +240% DMG) is not ported."],
 )
