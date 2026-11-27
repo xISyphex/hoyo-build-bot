@@ -22,14 +22,14 @@ DEFINITION = CharacterDef(
         "basic": Ability("basic", [
             Hit("crit", Tag.BASIC, atk=P("basic", 0), toughness=10, when=Not(KHASLANA)),
             Hit("crit", Tag.BASIC, atk=P("basic", 0, sid=ENH_BASIC), toughness=30, when=KHASLANA),
-        ]),
+        ], turn=False),
         "skill": Ability("skill", [
             Hit("crit", Tag.SKILL, atk=P("skill", 0), toughness=20, when=Not(KHASLANA)),
             # Foundation: 26 hits of #2 (#5 in all) on the target when alone, spread over the enemies otherwise
             Hit("crit", Tag.SKILL, atk=P("skill", 4, sid=FOUNDATION_SID) / Enemies(),
                 toughness=16 * 3.33333 / Enemies() + 20, true_dmg=IfV(Eidolon(6) & On("e6TrueDmg"), 0.36),
                 when=FOUNDATION),
-        ]),
+        ], turn=False),
         "ult": Ability("ult", [Hit("crit", Tag.ULT, atk=P("ult", 0), toughness=20, when=KHASLANA)]),
         # Calamity's Counter: #1 + #3 instances of #4
         "fua": Ability("fua", [Hit("crit", Tag.SKILL | Tag.FUA,
@@ -60,5 +60,6 @@ DEFINITION = CharacterDef(
         Toggle("e6TrueDmg", default=1, text="E6: True DMG"),
     ],
     rotation=["ult", "skill", "basic", "skill", "basic", "basic", "skill", "basic", "ult"],
+    # Fribbels' combo is one turn: START_ULT, Khaslana's extra turns, END_ULT
     notes=["Cyrene's special effect is not modelled.", "Calamity's DMG reduction is not modelled."],
 )

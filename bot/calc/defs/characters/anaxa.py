@@ -8,6 +8,7 @@ from ...model import (Ability, CharacterDef, Effect, Eidolon, Enemies, Hit, IfV,
 E6 = Eidolon(6) & On("e6Buffs")
 # Skill: one hit plus skillHits bounces of the same multiplier; Toughness 10 + 5 per bounce (4 at most)
 SKILL_HITS = 1 + Tog("skillHits")
+SKILL = Hit("crit", Tag.SKILL, atk=P("skill", 0) * SKILL_HITS, toughness=10 + 5 * Min(Tog("skillHits"), 4))
 
 DEFINITION = CharacterDef(
     id="1405",
@@ -15,8 +16,9 @@ DEFINITION = CharacterDef(
     source="src/lib/conditionals/character/1400/Anaxa.ts",
     abilities={
         "basic": Ability("basic", [Hit("crit", Tag.BASIC, atk=P("basic", 0), toughness=10)]),
-        "skill": Ability("skill", [Hit("crit", Tag.SKILL, atk=P("skill", 0) * SKILL_HITS,
-                                       toughness=10 + 5 * Min(Tog("skillHits"), 4))]),
+        "skill": Ability("skill", [SKILL]),
+        # Talent: the extra Skill in the same turn (Fribbels' DEFAULT_SKILL before END_SKILL)
+        "skill_extra": Ability("skill", [SKILL], turn=False),
         "ult": Ability("ult", [Hit("crit", Tag.ULT, atk=P("ult", 0), toughness=20)]),
         "break": Ability("break", [Hit("break", Tag.BREAK)]),
     },
@@ -44,6 +46,6 @@ DEFINITION = CharacterDef(
         Toggle("e4AtkBuffStacks", "slider", default=2, max=2, text="E4: ATK stacks"),
         Toggle("e6Buffs", default=1, text="E6: buffs"),
     ],
-    rotation=["ult", "skill", "skill", "skill", "skill"],
+    rotation=["ult", "skill_extra", "skill", "skill_extra", "skill"],
     notes=["Cyrene's special effect (extra Skill bounces, ATK and Skill DMG) is not modelled."],
 )
