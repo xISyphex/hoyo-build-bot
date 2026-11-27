@@ -7,6 +7,9 @@ Routes:
     GET  /api/hsr/session         the player's characters and relics            (Authorization: Bearer <token>)
     POST /api/hsr/relics/import   a relic file (not implemented yet: 501)        (Authorization: Bearer <token>)
     POST /api/hsr/optimize        run the search, see bot/web/schema.py           (Authorization: Bearer <token>)
+    GET  /api/hsr/optimize/progress  how far the running search got              (Authorization: Bearer <token>)
+    POST /api/hsr/optimize/cancel    stop the running search                     (Authorization: Bearer <token>)
+    POST /api/hsr/toggles         the conditional-effect toggles for the settings (same body as optimize)
 """
 
 from __future__ import annotations
@@ -164,22 +167,54 @@ async def import_relics(request: web.Request) -> web.StreamResponse:
     return error(501, "not implemented")
 
 
-async def run_optimize(request: web.Request) -> web.StreamResponse:
-    ctx: WebContext = request.app[CONTEXT]
-    session = _session(request)
+async def _config(request: web.Request, ctx: WebContext) -> dict:
+    """The request's settings, checked (bot/web/schema.py)."""
     if (request.content_length or 0) > JSON_LIMIT:
-        return error(413, "request too large", limit=JSON_LIMIT)
+        raise ApiError(413, "request too large", limit=JSON_LIMIT)
     body = await request.read()
     if len(body) > JSON_LIMIT:
-        return error(413, "request too large", limit=JSON_LIMIT)
+        raise ApiError(413, "request too large", limit=JSON_LIMIT)
     try:
         data = json.loads(body)
     except ValueError:
-        return error(400, "the body isn't JSON")
+        raise ApiError(400, "the body isn't JSON") from None
     try:
-        config = schema.check(data, ctx.meta.get()[0])
+        return schema.check(data, ctx.meta.get()[0])
     except schema.Invalid as exc:
-        return error(400, "invalid request", details=exc.errors)
+        raise ApiError(400, "invalid request", details=exc.errors) from None
+
+
+async def toggles(request: web.Request) -> web.StreamResponse:
+    ctx: WebContext = request.app[CONTEXT]
+    session = _session(request)
+    config = await _config(request, ctx)
+    try:
+        result = engine.toggles_for(ctx, session, config)
+    except engine.CalcError as exc:
+        return error(422, str(exc))
+    return web.json_response(result)
+
+
+async def progress(request: web.Request) -> web.StreamResponse:
+    session = _session(request)
+    job = session.job
+    if job is None:
+        return web.json_response({"running": False})
+    return web.json_response(job.to_dict() | {"running": session.busy})
+
+
+async def cancel(request: web.Request) -> web.StreamResponse:
+    session = _session(request)
+    if not session.busy or session.job is None:
+        return web.json_response({"cancelled": False, "running": False})
+    session.job.cancel()
+    return web.json_response({"cancelled": True, "running": True})
+
+
+async def run_optimize(request: web.Request) -> web.StreamResponse:
+    ctx: WebContext = request.app[CONTEXT]
+    session = _session(request)
+    config = await _config(request, ctx)
     if session.busy:
         return error(409, "an optimize is already running for this session")
     wait = session.take_call(time.time())
@@ -189,10 +224,13 @@ async def run_optimize(request: web.Request) -> web.StreamResponse:
         return response
     name = ctx.meta.character(config["character"]["id"])["name"]
     session.busy = True
+    session.job = engine.Run()
     try:
-        result = await engine.run(ctx, session, config, name)
+        result = await engine.run(ctx, session, config, name, session.job)
     except engine.EngineError as exc:
         return error(422, str(exc))
+    except engine.Cancelled:
+        return error(409, "cancelled", cancelled=True)
     finally:
         session.busy = False
     return web.json_response(result)
@@ -208,4 +246,7 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_get("/api/hsr/session", session_info)
     app.router.add_post("/api/hsr/relics/import", import_relics)
     app.router.add_post("/api/hsr/optimize", run_optimize)
+    app.router.add_get("/api/hsr/optimize/progress", progress)
+    app.router.add_post("/api/hsr/optimize/cancel", cancel)
+    app.router.add_post("/api/hsr/toggles", toggles)
     return app

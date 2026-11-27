@@ -36,6 +36,7 @@ class Session:
     expires: float
     preselect: dict = field(default_factory=dict)
     busy: bool = False  # an optimize is running
+    job: object = field(default=None, repr=False)  # its bot.web.engine.Run (progress, cancel), or the last one
     calls: deque = field(default_factory=deque, repr=False)  # when optimize ran, for the rate limit
     cache: dict = field(default_factory=dict, repr=False)  # the serialized inventory (bot/web/inventory.py)
 
