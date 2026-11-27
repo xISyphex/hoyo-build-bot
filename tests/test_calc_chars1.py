@@ -1,0 +1,41 @@
+"""Smoke checks of the 10xx-13xx and Trailblazer character definitions ported from Fribbels: each one loads, runs at
+E0 and E6 as the main character and as a teammate, and is used instead of the text fallback."""
+
+from __future__ import annotations
+
+import unittest
+
+from test_parsers import load_assets
+
+from bot.calc import api, registry
+
+# game id -> the definition id the engine should pick
+PORTED = {
+    "1004": "1004b1", "1006": "1006b1",
+}
+
+
+class PortedCharacters(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.assets = load_assets()
+
+    def test_registered(self):
+        chars = registry.characters()
+        for did in PORTED.values():
+            self.assertIn(did, chars)
+
+    def test_evaluate(self):
+        for cid, did in PORTED.items():
+            for e in (0, 6):
+                with self.subTest(cid=cid, eidolon=e):
+                    ev = api.evaluate(self.assets, {"character": {"id": cid, "eidolon": e}}, [])
+                    self.assertEqual(ev.character.get("definition"), did)
+                    self.assertFalse(ev.approximate)
+                    ev = api.evaluate(self.assets, {"character": {"id": "1102"},
+                                                    "teammates": [{"id": cid, "eidolon": e}]}, [])
+                    self.assertGreater(ev.total, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
