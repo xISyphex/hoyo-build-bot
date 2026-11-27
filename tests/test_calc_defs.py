@@ -1,0 +1,81 @@
+"""Character definitions checked against hand-computed numbers (and Fribbels' own fixtures where they exist).
+
+The ability multipliers come from the game data; the arithmetic that turns them into damage is written out in the
+comments, so a wrong index or a missing condition in a definition shows up here.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from test_parsers import load_assets
+
+from bot.calc import evaluate
+from bot.calc.gamedata import GameData
+from bot.calc.model import Enemies, EnemiesAtLeast, TeamEidolon, TeamHas
+
+
+def per_use(ev) -> dict[str, float]:
+    return {a["key"]: a["per_use"] for a in ev.abilities}
+
+
+class _Ctx:
+    """The two context reads the new conditions use."""
+
+    def __init__(self, members: dict, enemies: int):
+        self.members, self.enemies = members, enemies
+
+    def team_eidolon(self, cid):
+        return self.members.get(str(cid).split("b")[0])
+
+
+class Conditions(unittest.TestCase):
+    def test_enemy_count_and_team(self):
+        ctx = _Ctx({"1014": 0, "1509": 5}, 3)
+        self.assertEqual(Enemies().resolve(ctx), 3.0)
+        self.assertTrue(EnemiesAtLeast(2).check(ctx))
+        self.assertFalse((~EnemiesAtLeast(4)).check(_Ctx({}, 5)))
+        self.assertTrue(TeamHas("1509").check(ctx))
+        self.assertTrue(TeamHas("1509", 5).check(ctx))
+        self.assertFalse(TeamHas("1509", 6).check(ctx))
+        self.assertFalse(TeamHas("1005").check(ctx))
+        self.assertTrue(TeamHas("1014b1").check(ctx))  # a reworked kit counts as its character
+        self.assertEqual(TeamEidolon("1509").resolve(ctx), 5.0)
+        self.assertEqual(TeamEidolon("1005").resolve(ctx), -1.0)
+        self.assertEqual(TeamEidolon("1005", absent=0).resolve(ctx), 0.0)
+
+
+class Characters(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.assets = load_assets()
+        cls.gd = GameData(cls.assets)
+
+    def ev(self, cid, eidolon=0, teammates=(), enemies=1, **extra):
+        req = {"character": {"id": cid, "eidolon": eidolon}, "teammates": list(teammates),
+               "enemy": {"count": enemies}, "speed": False, **extra}
+        return evaluate(self.assets, req, [])
+
+    def test_saber_bounces_and_gilgamesh(self):
+        """Saber E0: Ultimate = #1 + 10 bounces of #2 split over the enemies; Enhanced Basic adds #4 only on a single
+        target; with Gilgamesh the joint follow-up exists and the Ultimate deals 200% (216% at Gilgamesh's E5)."""
+        ult = self.gd.skill_params("101403", 10)
+        enh = self.gd.skill_params("101408", 6)
+        one, three = self.ev("1014"), self.ev("1014", enemies=3)
+        self.assertFalse(one.approximate)
+        p1, p3 = per_use(one), per_use(three)
+        self.assertAlmostEqual(p3["ult"] / p1["ult"], (ult[0] + ult[1] * 10 / 3) / (ult[0] + ult[1] * 10), places=9)
+        self.assertAlmostEqual(p3["basic"] / p1["basic"], enh[0] / (enh[0] + enh[3]), places=9)
+        self.assertEqual(p1["unique"], 0.0)
+        g0 = per_use(self.ev("1014", teammates=[{"id": "1509", "eidolon": 0}]))
+        g5 = per_use(self.ev("1014", teammates=[{"id": "1509", "eidolon": 5}]))
+        self.assertAlmostEqual(g0["ult"] / p1["ult"], 2.0, places=9)
+        self.assertAlmostEqual(g5["ult"] / p1["ult"], 2.16, places=9)
+        self.assertGreater(g0["unique"], 0.0)
+        self.assertAlmostEqual(g5["unique"] / g0["unique"], 4.40 / 4.00, places=9)  # Fribbels' joint FUA literals
+        self.assertAlmostEqual(g0["skill"], p1["skill"], places=9)
+
+
+
+if __name__ == "__main__":
+    unittest.main()
