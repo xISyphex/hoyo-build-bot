@@ -15,7 +15,8 @@ from test_parsers import load_assets
 
 from bot.calc import Relic, evaluate, registry
 from bot.calc.gamedata import GameData
-from bot.calc.model import Enemies, EnemiesAtLeast, TeamEidolon, TeamHas
+from bot.calc.defs.characters.jing_yuan import lightning_lord_order
+from bot.calc.model import AshHit, Enemies, EnemiesAtLeast, TeamEidolon, TeamHas, ashblazing_stacks
 
 
 def per_use(ev) -> dict[str, float]:
@@ -33,8 +34,11 @@ def rotation(cid: str, rot: list[str]):
 class _Ctx:
     """The two context reads the new conditions use."""
 
-    def __init__(self, members: dict, enemies: int):
-        self.members, self.enemies = members, enemies
+    def __init__(self, members: dict, enemies: int, toggles: dict | None = None):
+        self.members, self.enemies, self.toggles = members, enemies, toggles or {}
+
+    def toggle(self, tid):
+        return self.toggles[tid]
 
     def team_eidolon(self, cid):
         return self.members.get(str(cid).split("b")[0])
@@ -54,6 +58,23 @@ class Conditions(unittest.TestCase):
         self.assertEqual(TeamEidolon("1509").resolve(ctx), 5.0)
         self.assertEqual(TeamEidolon("1005").resolve(ctx), -1.0)
         self.assertEqual(TeamEidolon("1005", absent=0).resolve(ctx), 0.0)
+
+    def test_ashblazing_gain(self):
+        """A "gain" entry adds stacks without a hit; the first stack count comes from the first real hit."""
+        self.assertAlmostEqual(ashblazing_stacks([AshHit("gain", count=3), AshHit("single")], 1), 0.06 * 4)
+        self.assertEqual(ashblazing_stacks([AshHit("gain", count=3)], 1), 0.0)
+
+    def test_jing_yuan_lightning_lord_order(self):
+        """Fribbels' Jing Yuan getHitMulti: 1 enemy, 5 hits: 1..5 stacks, mean 3; 3 enemies, 5 of 10 hits on the
+        target: 2 + 2 x 5 misses = 12 -> 8 on every hit; 3 enemies, 3 hits (min 3 Hits Per Action): 2, 5, 8."""
+        def multi(n, hits, per_action):
+            ctx = _Ctx({}, n, {"talentAttacks": hits, "talentHitsPerAction": per_action})
+            return ashblazing_stacks(lightning_lord_order(ctx), n)
+        self.assertAlmostEqual(multi(1, 5, 10), 0.06 * 3)
+        self.assertAlmostEqual(multi(3, 5, 10), 0.06 * 8)
+        self.assertAlmostEqual(multi(3, 3, 3), 0.06 * (2 + 5 + 8) / 3)
+        self.assertAlmostEqual(multi(5, 10, 10), 0.06 * (2 + 5 + 8 * 8) / 10)
+        self.assertEqual(multi(1, 0, 10), 0.0)
 
 
 class Characters(unittest.TestCase):

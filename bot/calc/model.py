@@ -591,7 +591,8 @@ class Hit:
 @dataclass
 class AshHit:
     """One hit of a multi-hit ability, for the Ashblazing Grand Duke 4pc stack order (Fribbels' ashblazingCompute).
-    kind: single / aoe / blast / bounce / outer."""
+    kind: single / aoe / blast / bounce / outer; or "gain": `count` stacks gained without a hit of this ability
+    (Jing Yuan's Lightning-Lord hits on other enemies, before his hits on the target)."""
     kind: str
     weight: float = 1.0
     count: int = 1
@@ -717,11 +718,15 @@ def ashblazing_stacks(hits: list[AshHit], enemies: int) -> float:
     def targets(kind: str) -> int:
         return {"single": 1, "aoe": enemies, "blast": min(3, enemies), "outer": max(0, enemies - 1), "bounce": 1}[kind]
 
-    if not hits:
+    first = next((h for h in hits if h.kind != "gain"), None)
+    if first is None:
         return 0.0
-    stacks = math.ceil(targets(hits[0].kind) / 2)
+    stacks = math.ceil(targets(first.kind) / 2)
     total = weight = 0.0
     for h in hits:
+        if h.kind == "gain":
+            stacks = min(8, stacks + h.count)
+            continue
         if h.kind == "outer":
             stacks = min(8, stacks + max(0, enemies - 1))
             continue
