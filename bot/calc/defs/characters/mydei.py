@@ -26,7 +26,8 @@ DEFINITION = CharacterDef(
         # Vendetta: Max HP +50% of the current Max HP
         Effect("hp", Scale("hp", P("talent", 4)), when=VENDETTA, source="Talent"),
         # A6: CRIT Rate +1.2% per 100 Max HP above 4000, counting at most 4000 excess HP (step of 100 from the text)
-        Effect("cr", Scale("hp", T(3, 2), above=T(3, 0), step=100, cap=T(3, 2) * T(3, 1) / 100),
+        # Fribbels reads his character-screen Max HP (x.c.a[HP]), before any combat HP buff
+        Effect("cr", Scale("hp", T(3, 2), above=T(3, 0), step=100, cap=T(3, 2) * T(3, 1) / 100, screen=True),
                when=Trace(3) & On("hpToCrConversion"), unconvertible=True, source="Trace A6"),
         Effect("def_pen", 0.15, when=Eidolon(2) & On("e2DefPen") & VENDETTA, source="E2"),
         Effect("cd", 0.30, when=Eidolon(4) & On("e4CdBuff"), source="E4"),
@@ -42,6 +43,6 @@ DEFINITION = CharacterDef(
     ],
     rotation=["ult", "skill", "skill"],
     notes=["A6 uses the game data's numbers (1.2% CRIT Rate per 100 HP above 4000, at most 48%); Fribbels has 1.6% "
-           "per 100 HP above 5000 (same cap). It reads Max HP before the Vendetta bonus but after combat HP buffs.",
+           "per 100 HP above 5000 (same cap). Like Fribbels it reads the character-screen Max HP.",
            "Vendetta's DEF of 0 is not modelled (no hit scales with DEF). Cyrene's special effect is not modelled."],
 )
