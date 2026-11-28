@@ -42,7 +42,8 @@ DEFINITION = CharacterDef(
         # Talent Follow-up ATK; enhanced (after the Ultimate): + one bite per 4 Gluttony stacks
         "fua": Ability("fua", [Hit("crit", Tag.FUA, atk=P("talent", 3) + IfV(ENH_FUA, P("ult", 3) * Call(_bites, "bites")),
                                    toughness=5)],
-                       ashblazing=[AshHit("single", 0.10)] * 10),
+                       # 10 hits, and 10 more per bite when enhanced (Fribbels' eFuaHitCountMultiByBite)
+                       ashblazing=lambda ctx: [AshHit("single", 0.10)] * (10 * (1 + (_bites(ctx) if ctx.toggle("enhancedFua") else 0)))),
         "break": Ability("break", [Hit("break", Tag.BREAK)]),
     },
     effects=[
@@ -72,5 +73,4 @@ DEFINITION = CharacterDef(
         Toggle("e6GluttonyGainedStacks", "slider", default=30, max=30, text="E6: Gluttony stacks gained"),
     ],
     rotation=["ult", "fua", "skill", "fua", "fua", "fua"],
-    notes=["Ashblazing Grand Duke stacks use the plain Follow-up ATK's 10 hits, also for the enhanced one."],
 )
