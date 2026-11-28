@@ -382,7 +382,16 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotAlmostEqual(after["total"], before["total"], places=0)
 
     async def test_approximate(self):
-        result = await self.optimize({"character": {"id": "1006"}})  # Silver Wolf: no definition yet
+        from unittest import mock
+
+        from bot.calc import registry
+
+        ported = registry.characters()
+        self.assertTrue(any(k.startswith("1006") for k in ported))
+        # Silver Wolf without her definition, whichever characters are ported: the text fallback, flagged
+        without = {k: v for k, v in ported.items() if not k.startswith("1006")}
+        with mock.patch.object(registry, "characters", lambda: without):
+            result = await self.optimize({"character": {"id": "1006"}})
         self.assertTrue(result["approximate"])
         self.assertTrue(result["approximate_reasons"])
         self.session.calls.clear()
