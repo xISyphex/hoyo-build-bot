@@ -95,6 +95,30 @@ hour to appear the first time.
 | `HOYOLAB_KEY_FILE` | no | The key for that file, made on first use (default `.hoyolab.key` in the bot's folder, outside `CACHE_DIR`). Without it the links can't be read and people link again. |
 | `HOYOLAB_LINKS_KEY` | no | The key itself instead of a key file (for Docker, where the bot's folder is rebuilt). |
 | `HOYOLAB_COOKIES` | no | `ltuid_v2=...; ltoken_v2=...` from a HoYoLAB login. Turns on characters that aren't on the showcase (see below). Keep it out of git. |
+| `WEB_BASE_URL` | no | Public `https://` address of the optimizer website (see below). Unset: no website. |
+| `WEB_HOST` | no | Address the website listens on (default `127.0.0.1`). |
+| `WEB_PORT` | no | Port the website listens on (default `8080`). |
+
+## Relic optimizer (/hsr-optimize)
+
+`/hsr-optimize` opens the relic optimizer website: a private link (2 hours, only the
+newest one works) to a page served by the bot itself. There you pick any Star Rail
+character with their level, traces, eidolons and light cone (or the best one worn on
+the account), a team of three with their eidolons, light cones and sets, the sets to
+search, and the conditional effects; the page then searches every combination of the
+account's relics for the most damage, with progress and a Cancel button. HoYoLAB and
+the showcase only show worn relics, so **Import relics** takes the whole inventory as
+the Kelz v4 file the Fribbels optimizer's relic scanner exports (kept in memory for
+the link's lifetime). The damage engine in `bot/calc/` is a port of
+[Fribbels' HSR optimizer](https://github.com/fribbels/hsr-optimizer) (MIT, see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)); characters not ported yet are
+estimated from their ability texts and marked "approximate".
+
+The website is on only when `WEB_BASE_URL` is set; [DEPLOY.md](DEPLOY.md#optimizer-website-optional)
+shows how to publish it with Tailscale Funnel. Without it, `/hsr-optimize` answers in
+Discord with a card: the character's best relics of two sets among the ones the
+account's characters wear. `python -m bot.web.dev` serves the page with a made-up
+account for working on it.
 
 ## Battle records
 
@@ -186,5 +210,7 @@ bot/
   scold.py       /scold's enabled people, MVP list and message, saved as JSON
   access.py      Who may use the bot (owner + /access list), saved as JSON
   set_emojis.py  Uploads gear piece pictures as emojis (text fallback)
+  calc/          Star Rail damage engine (port of Fribbels' optimizer) and relic search
+  web/           The optimizer website: page, JSON API, sessions, relic import
 tests/           Parser tests with sample responses
 ```
