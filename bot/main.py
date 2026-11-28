@@ -471,6 +471,11 @@ CONE_WORDS = {"DMG": "DMG", "CriticalDamageBase": "CRIT DMG", "CriticalChanceBas
               "Vulnerability": "DMG taken by enemies", "BreakDMG": "Break DMG", "BreakDefIgnore": "DEF ignored by Break DMG"}
 
 
+# Under the Discord-only /hsr-optimize card, when the optimizer website is off (WEB_BASE_URL unset or the site failed).
+WEB_OFF_NOTE = ("-# Quick estimate from the relics your characters wear. The full optimizer website (any team, light "
+                "cone, traces, relic import) isn't switched on for this bot.")
+
+
 def optimize_text(result: optimize.Result, target: CharacterBuild, relic_set: str, planar_set: str) -> str:
     """The lines above an optimized card: what was scored, the gain and whose relic each piece is."""
     name = result.build.name
@@ -661,6 +666,7 @@ def make_optimize_command(web_on: bool = False) -> app_commands.Command:
         content = optimize_text(result, target, sets[False], sets[True])
         if excluded:
             content += f"\n-# Left alone: the relics of {', '.join(excluded)}."
+        content += "\n" + WEB_OFF_NOTE
         try:
             png = await bot.cards.render(profile, result.build)
         except Exception:

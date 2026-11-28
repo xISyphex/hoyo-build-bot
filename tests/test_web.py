@@ -120,6 +120,45 @@ class CommandTest(unittest.TestCase):
         self.assertIn("Nobody Here", text)
 
 
+class WebOffTest(unittest.IsolatedAsyncioTestCase):
+    """Without WEB_BASE_URL the bot starts as before and /hsr-optimize answers in Discord, with a note."""
+
+    async def test_bot_without_website(self):
+        from unittest import mock
+
+        from bot import main
+        from bot.games import starrail
+
+        env = {k: v for k, v in __import__("os").environ.items() if not k.startswith("WEB_")}
+        with mock.patch.dict("os.environ", env, clear=True):
+            bot = main.HoyoBot()
+        self.assertIsNone(bot.web_config)
+        self.assertIsNone(bot.web)
+        with mock.patch.dict("os.environ", {**env, "WEB_BASE_URL": "example.ts.net"}, clear=True), \
+                self.assertLogs("hoyo-bot", "ERROR"):
+            self.assertIsNone(main.HoyoBot().web_config)  # a bad address turns the site off, not the bot
+
+        bot.assets = load_assets()
+        bot.cards = mock.Mock(render=mock.AsyncMock(return_value=b"png"))
+        data = json.loads((Path(__file__).parent / "fixtures" / "hsr_live.json").read_text(encoding="utf-8"))
+        profile = starrail.parse_profile(bot.assets, "800069903", data)
+        profile.characters = sample_builds(bot.assets)[1]  # four of them wear the two sample sets
+        interaction = mock.Mock(client=bot, user=mock.Mock(id=12345))
+        interaction.response.send_message = mock.AsyncMock()
+        interaction.response.defer = mock.AsyncMock()
+        interaction.followup.send = mock.AsyncMock()
+        bot.access.is_owner = lambda user_id: True
+        command = make_optimize_command(web_on=bot.web is not None)
+        with mock.patch.object(main, "hsr_characters", mock.AsyncMock(return_value=(profile, []))):
+            await command.callback(interaction, character="Jingliu", relic_set=SAMPLE_SETS[0], planar_set=SAMPLE_SETS[1],
+                                   uid="800069903")
+        interaction.response.send_message.assert_not_called()
+        content = interaction.followup.send.call_args.kwargs["content"]
+        self.assertIn("**Jingliu**", content)
+        self.assertTrue(content.endswith(main.WEB_OFF_NOTE))
+        self.assertLessEqual(len(content), 2000)
+
+
 class ApiTest(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
