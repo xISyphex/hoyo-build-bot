@@ -104,8 +104,10 @@ class Characters(unittest.TestCase):
         self.assertAlmostEqual(p3["ult"] / p1["ult"], (ult[0] + ult[1] * 10 / 3) / (ult[0] + ult[1] * 10), places=9)
         self.assertAlmostEqual(p3["basic"] / p1["basic"], enh[0] / (enh[0] + enh[3]), places=9)
         self.assertEqual(p1["unique"], 0.0)
-        g0 = per_use(self.ev("1014", teammates=[{"id": "1509", "eidolon": 0}]))
-        g5 = per_use(self.ev("1014", teammates=[{"id": "1509", "eidolon": 5}]))
+        # Gilgamesh's own team buffs off, so only the Saber side of the pair changes
+        quiet = {"toggles": {"tm0.char.a6TeamBuff": False, "tm0.char.kingsAcknowledgement": False}}
+        g0 = per_use(self.ev("1014", teammates=[{"id": "1509", "eidolon": 0}], **quiet))
+        g5 = per_use(self.ev("1014", teammates=[{"id": "1509", "eidolon": 5}], **quiet))
         self.assertAlmostEqual(g0["ult"] / p1["ult"], 2.0, places=9)
         self.assertAlmostEqual(g5["ult"] / p1["ult"], 2.16, places=9)
         self.assertGreater(g0["unique"], 0.0)
