@@ -83,9 +83,10 @@
         <h2 id="h-cone" class="panel-title"><span>02</span> Light cone</h2>
         <div class="pick-row">
           <button type="button" class="picker-trigger" id="pick-cone" aria-haspopup="dialog">
-            <span class="pt-empty">No light cone</span>
+            <span class="pt-empty">Best owned (auto)</span>
           </button>
         </div>
+        <p class="hint" id="cone-hint"></p>
         <div class="field-grid">
           <label class="field">
             <span class="label">Level</span>
@@ -110,10 +111,27 @@
             <button type="button" class="picker-trigger" id="pick-planar-set" aria-haspopup="dialog" aria-describedby="l-planar-set"></button>
           </div>
         </div>
-        <fieldset class="field">
-          <legend class="label">Speed in the score</legend>
-          <div class="segmented" id="opt-speed" role="radiogroup" aria-label="Speed in the score"></div>
-        </fieldset>
+        <div class="field-grid">
+          <fieldset class="field">
+            <legend class="label">Speed in the score</legend>
+            <div class="segmented" id="opt-speed" role="radiogroup" aria-label="Speed in the score"></div>
+          </fieldset>
+          <fieldset class="field">
+            <legend class="label">Enemies</legend>
+            <div class="segmented" id="opt-enemies" role="radiogroup" aria-label="Enemies"></div>
+          </fieldset>
+        </div>
+        <div class="field">
+          <span class="label" id="l-import">Relic inventory</span>
+          <p class="hint import-status" id="import-status" aria-live="polite" aria-describedby="l-import"></p>
+          <div class="row-actions">
+            <button type="button" class="btn small" id="import-pick">Import relics</button>
+            <button type="button" class="btn ghost small" id="import-clear" hidden>Clear import</button>
+            <input type="file" id="import-file" accept=".json,application/json" hidden>
+          </div>
+          <p class="hint">HoYoLAB and the showcase only show what your characters wear. For all your relics, scan them with
+            the Fribbels optimizer's relic scanner (Kelz scanner or Reliquary Archiver) and pick the <code>.json</code> file it exports.</p>
+        </div>
         <div class="field">
           <span class="label" id="l-exclude">Keep these characters' relics on them</span>
           <div class="chips" id="exclude-chips" aria-describedby="l-exclude"></div>
@@ -123,8 +141,17 @@
 
       <section class="holo panel" aria-labelledby="h-team">
         <h2 id="h-team" class="panel-title"><span>04</span> Team</h2>
-        <p class="hint">Up to three teammates. The current scoring doesn't use the team yet; it is sent along for the new damage engine.</p>
+        <p class="hint">Up to three teammates. Their buffs, light cones and sets count toward the damage; a teammate the engine doesn't know yet adds nothing.</p>
         <div class="team" id="team"></div>
+      </section>
+
+      <section class="holo panel" aria-labelledby="h-toggles">
+        <h2 id="h-toggles" class="panel-title"><span>05</span> Conditions</h2>
+        <p class="hint" id="toggles-hint">Pick a character to see the conditional effects of their kit, light cone, sets and team.</p>
+        <div class="toggles" id="toggles"></div>
+        <div class="row-actions">
+          <button type="button" class="btn ghost small" id="toggles-reset" hidden>Reset to defaults</button>
+        </div>
       </section>
 
       <div class="go">
@@ -134,7 +161,7 @@
     </div>
 
     <aside class="holo panel result" id="result" aria-labelledby="h-result" aria-live="polite">
-      <h2 id="h-result" class="panel-title"><span>05</span> Best relics</h2>
+      <h2 id="h-result" class="panel-title"><span>06</span> Best relics</h2>
       <div id="result-body">
         <p class="empty">Pick a character and press <strong>Optimize</strong>. The best relics from your account's characters show up here.</p>
       </div>

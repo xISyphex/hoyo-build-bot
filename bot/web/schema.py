@@ -11,7 +11,9 @@ meta endpoint gives them, plain integers are accepted too):
         "eidolon": 0,                       # 0..6, default: the owned character's, else 0
         "abilities": {"1006002": 10},       # ability id (meta abilities[].id) -> 1..its max_level
         "traces": ["1006101", "1006201"],   # trace ids (meta traces[].id) that are unlocked
-        "light_cone": {"id": "23007", "level": 80, "rank": 1}   # or null; level 1..80, rank 1..5
+        "light_cone": {"id": "23007", "level": 80, "rank": 1}   # level 1..80, rank 1..5; or "auto" (default, also
+                                                                 # null): the best of the Path worn on the account;
+                                                                 # or "none": no light cone
       },
       "teammates": [                        # 0..3, all different and not the main character
         {"id": "1005", "eidolon": 0,
@@ -19,11 +21,15 @@ meta endpoint gives them, plain integers are accepted too):
          "relic_set": "117", "planar_set": "305"}               # or null
       ],
       "options": {
-        "relic_set": "108",                 # a 4-piece relic set id (< 300), or null for the game's first recommendation
-        "planar_set": "305",                # a planar set id (>= 300), or null likewise
-        "speed": null,                      # true / false forces Speed into / out of the score, null: as the character builds
-        "exclude": ["1005"]                 # owned characters whose relics stay on them
-      }
+        "relic_set": "108",                 # a 4-piece relic set id (< 300), or null: any sets
+        "planar_set": "305",                # a planar set id (>= 300), or null: any planar set
+        "speed": null,                      # false: one combo, Speed not counted; true / null: Speed counts
+        "exclude": ["1005"],                # owned characters whose relics stay on them
+        "enemies": 1                        # enemies on the field: 1, 3 or 5 (blast / bounce splits)
+      },
+      "toggles": {"main.char.buffedState": false, "tm0.char.teammateATKValue": 4000}
+                                            # conditional effects (bot/calc/api.py), from POST /api/hsr/toggles;
+                                            # numbers or true/false, at most 300; keys that don't exist are dropped
     }
 
 check() returns a clean copy with every default filled in, or raises Invalid with one message per bad field.
@@ -31,7 +37,13 @@ check() returns a clean copy with every default filled in, or raises Invalid wit
 
 from __future__ import annotations
 
+import math
+import re
+
 MAX_LEVEL = 80
+MAX_TOGGLES = 300
+ENEMY_COUNTS = (1, 3, 5)
+TOGGLE_KEY = re.compile(r"(main|tm[0-2])\.(char|lc|set\.\d{1,4})\.[A-Za-z0-9_]{1,48}")
 
 
 class Invalid(Exception):
@@ -110,8 +122,10 @@ class _Checker:
             return None
         return sid
 
-    def light_cone(self, value, field: str, with_level: bool) -> dict | None:
-        if value is None:
+    def light_cone(self, value, field: str, with_level: bool):
+        if with_level and value in (None, "auto"):
+            return "auto"
+        if value is None or value == "none":
             return None
         keys = {"id", "rank"} | ({"level"} if with_level else set())
         if self.obj(value, field, keys, {"id"}) is None:
@@ -200,8 +214,8 @@ class _Checker:
         return out
 
     def options(self, value) -> dict:
-        out = {"relic_set": None, "planar_set": None, "speed": None, "exclude": []}
-        if self.obj(value, "options", {"relic_set", "planar_set", "speed", "exclude"}) is None:
+        out = {"relic_set": None, "planar_set": None, "speed": None, "exclude": [], "enemies": 1}
+        if self.obj(value, "options", {"relic_set", "planar_set", "speed", "exclude", "enemies"}) is None:
             return out
         out["relic_set"] = self.set_id(value.get("relic_set"), "options.relic_set", False)
         out["planar_set"] = self.set_id(value.get("planar_set"), "options.planar_set", True)
@@ -218,16 +232,36 @@ class _Checker:
                 cid = self.ident(cid, f"options.exclude[{i}]")
                 if cid is not None and cid not in out["exclude"]:
                     out["exclude"].append(cid)
+        if "enemies" in value:
+            if value["enemies"] in ENEMY_COUNTS and not isinstance(value["enemies"], bool):
+                out["enemies"] = value["enemies"]
+            else:
+                self.fail("options.enemies", "must be 1, 3 or 5")
+        return out
+
+    def toggles(self, value) -> dict:
+        if not isinstance(value, dict) or len(value) > MAX_TOGGLES:
+            self.fail("toggles", f"must be an object of at most {MAX_TOGGLES} toggles")
+            return {}
+        out = {}
+        for key, v in value.items():
+            field = f"toggles.{key}"[:120]
+            if len(key) > 80 or not TOGGLE_KEY.fullmatch(key):
+                self.fail(field, "not a toggle key")
+            elif isinstance(v, bool) or (isinstance(v, (int, float)) and math.isfinite(v)):
+                out[key] = v
+            else:
+                self.fail(field, "must be a number or true/false")
         return out
 
 
 def check(body, meta: dict) -> dict:
     c = _Checker(meta)
-    if c.obj(body, "", {"character", "teammates", "options"}, {"character"}) is None:
+    if c.obj(body, "", {"character", "teammates", "options", "toggles"}, {"character"}) is None:
         raise Invalid(c.errors)
     main = c.main(body.get("character")) if "character" in body else None
     result = {"character": main, "teammates": c.teammates(body.get("teammates", []), (main or {}).get("id")),
-              "options": c.options(body.get("options", {}))}
+              "options": c.options(body.get("options", {})), "toggles": c.toggles(body.get("toggles", {}))}
     if c.errors:
         raise Invalid(c.errors)
     return result

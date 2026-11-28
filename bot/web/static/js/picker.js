@@ -18,7 +18,7 @@ function visible() {
   const words = normalize(search.value).split(/\s+/).filter(Boolean);
   const filter = state.filters[state.filter];
   return state.options.filter((o) => {
-    if (filter && filter.test && o.id !== null && !filter.test(o)) return false;
+    if (filter && filter.test && o.id !== null && !o.plain && !filter.test(o)) return false;
     const hay = normalize(`${o.name} ${o.sub || ""} ${(o.tags || []).join(" ")} ${o.search || ""}`);
     return words.every((w) => hay.includes(w));
   });
@@ -39,7 +39,7 @@ function render() {
       class: `${o.rarity ? `r${o.rarity}` : ""}${o.id === state.current ? " current" : ""}`,
       onclick: () => pick(o), onmousemove: () => { if (state.active !== i) { state.active = i; mark(); } },
     },
-    o.id === null ? null : icon(o.icon, o.name, o.rarity, true),
+    o.id === null || (o.plain && !o.icon) ? null : icon(o.icon, o.name, o.rarity, true),
     h("span", { class: "opt-text" },
       h("span", { class: "opt-name" }, o.name, ...(o.tags || []).map((t) => h("span", { class: `tag${t === "Owned" ? " gold" : ""}`, text: t }))),
       o.sub ? h("span", { class: "opt-sub", text: o.sub }) : null));
@@ -90,7 +90,8 @@ search.addEventListener("keydown", (event) => {
   }
 });
 
-// options: [{id, name, icon, rarity, sub, tags, search}]; id null is the "none" choice.
+// options: [{id, name, icon, rarity, sub, tags, search, plain}]; id null is the "none" choice; plain ones (like "auto")
+// pass every filter and have no icon unless they bring one.
 // filters: [{label, test}] shown as toggles above the list (the first is selected).
 export function openPicker({ trigger, heading, options, current = null, filters = [], onPick, placeholder = "Search" }) {
   state = { trigger, options, current, filters, filter: 0, onPick, active: 0, shown: [] };
@@ -117,14 +118,15 @@ export function openPicker({ trigger, heading, options, current = null, filters 
 // Draws a trigger button's face for the chosen option.
 export function showChoice(trigger, option, emptyText) {
   clear(trigger);
-  trigger.classList.remove("r3", "r4", "r5");
+  trigger.classList.remove("r3", "r4", "r5", "plain");
   if (!option || option.id === null) {
     append(trigger, h("span", { class: "pt-empty", text: (option && option.name) || emptyText }));
     trigger.setAttribute("aria-label", `${trigger.dataset.what || "Choice"}: ${(option && option.name) || emptyText}. Change`);
     return;
   }
   if (option.rarity) trigger.classList.add(`r${option.rarity}`);
-  append(trigger, icon(option.icon, option.name, option.rarity),
+  if (option.plain && !option.icon) trigger.classList.add("plain");
+  append(trigger, option.plain && !option.icon ? null : icon(option.icon, option.name, option.rarity),
     h("span", { class: "pt-text" },
       h("span", { class: "pt-name" }, option.name, option.owned ? h("span", { class: "tag gold", text: "Owned" }) : null),
       option.sub ? h("span", { class: "pt-sub" }, stars(option.rarity), option.rarity ? " " : "", option.sub) : null));

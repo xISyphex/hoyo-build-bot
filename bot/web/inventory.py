@@ -28,12 +28,19 @@ def relic_entry(gear: Gear, rid: str, owner: CharacterBuild, set_id: str | None)
     return {"id": rid, "set_id": set_id, "set_name": gear.set_name, "slot": gear.slot, "rarity": gear.rarity,
             "level": gear.level, "main": _stat(gear.main), "subs": [_stat(s, True) for s in gear.subs],
             "icon": gear.piece_icon, "owner": owner.character_id, "owner_name": owner.name,
-            "readable": bool(optimize.gear_props(gear))}
+            "readable": bool(optimize.gear_props(gear)), "source": owner.source}
+
+
+def forget(session: Session) -> None:
+    """Drop the cached relic lists (after an import or clearing one)."""
+    for key in ("relics", "ids", "calc_relics"):
+        session.cache.pop(key, None)
 
 
 def inventory(assets: Assets, session: Session) -> tuple[list[dict], dict[int, str]]:
-    """Every relic the session's characters wear, with an id that stays the same for the session, and a map from each
-    Gear object to its id (for naming the pieces an optimize picked)."""
+    """Every relic the session's characters wear, then the imported ones (bot/web/imports.py), with an id that stays
+    the same for the session, and a map from each worn Gear object to its id (for naming the pieces an optimize
+    picked)."""
     if "relics" in session.cache:
         return session.cache["relics"], session.cache["ids"]
     id_of = optimize._id_of(optimize.set_ids(assets))
@@ -52,6 +59,7 @@ def inventory(assets: Assets, session: Session) -> tuple[list[dict], dict[int, s
             seen.add(rid)
             ids[id(gear)] = rid
             relics.append(relic_entry(gear, rid, build, id_of(gear.set_name)))
+    relics += session.import_entries
     session.cache["relics"], session.cache["ids"] = relics, ids
     return relics, ids
 
@@ -85,4 +93,4 @@ def session_payload(assets: Assets, session: Session, meta_cache) -> dict:
         worn = [ids[id(g)] for g in build.gear if id(g) in ids]
         characters.append(character_entry(build, ability_ids, trace_ids, worn))
     return {"player": {"uid": session.uid}, "expires_at": int(session.expires), "preselect": session.preselect,
-            "characters": characters, "relics": relics}
+            "characters": characters, "relics": relics, "import": session.import_info}

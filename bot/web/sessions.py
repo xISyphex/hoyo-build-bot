@@ -36,8 +36,12 @@ class Session:
     expires: float
     preselect: dict = field(default_factory=dict)
     busy: bool = False  # an optimize is running
+    job: object = field(default=None, repr=False)  # its bot.web.engine.Run (progress, cancel), or the last one
     calls: deque = field(default_factory=deque, repr=False)  # when optimize ran, for the rate limit
     cache: dict = field(default_factory=dict, repr=False)  # the serialized inventory (bot/web/inventory.py)
+    imported: list = field(default_factory=list, repr=False)  # calc Relics from a relic file (bot/web/imports.py)
+    import_entries: list = field(default_factory=list, repr=False)  # the same as the page's relic entries
+    import_info: dict | None = None  # what the last import did (counts), None: nothing imported
 
     def take_call(self, now: float, limit: int = OPTIMIZE_LIMIT, window: float = OPTIMIZE_WINDOW) -> float | None:
         """Counts one optimize run. Returns None when allowed, else how many seconds until the next one is."""

@@ -8,8 +8,10 @@ Two ways to keep the bot online around the clock:
 - **Option B: Railway, $5 per month.** Everything is clicks in the browser, and
   updates deploy themselves.
 
-The bot only connects out to Discord and Enka; it never needs a website, domain or
-open port. Get the bot token from the Discord Developer Portal first (see the README)
+The bot only connects out to Discord and Enka; it never needs a domain or an open
+port. The optional optimizer website (see [Optimizer website](#optimizer-website-optional))
+runs inside the bot and is published through Tailscale Funnel, still without opening
+a port. Get the bot token from the Discord Developer Portal first (see the README)
 and never put it in a file in this repository.
 
 ## Other hosts considered
@@ -98,6 +100,67 @@ command twice. Claims and the access list live in `/opt/hoyo-build-bot/data`
 4. Try a command in Discord, and `/hsr` with no UID to check a claim came across.
 5. Delete the old server. On Google Cloud: **Compute Engine → VM instances**, tick the
    VM, **Delete**. Its disk is deleted with it, so nothing keeps costing money.
+
+## Optimizer website (optional)
+
+With the website on, `/hsr-optimize` answers with a private link to a page where
+people pick any character, light cone, eidolons, traces and team, import all their
+relics, and see the damage. The page runs inside the bot on port 8080 of the VM, only
+on `127.0.0.1`; Tailscale Funnel gives it a public `https://` address so Discord users
+outside your tailnet can open the link. (Tailscale Serve would only reach your own
+devices.) Without it, `/hsr-optimize` keeps answering in Discord with a card.
+
+Do this once, logged in to the VM (`ssh syphex@hoyobot`), after updating the bot with
+the `curl ... | sudo bash` line (it adds the settings below to the env file as comments):
+
+1. Publish port 8080:
+
+   ```bash
+   sudo tailscale funnel --bg 8080
+   ```
+
+   The first time, Tailscale may print a link to turn on HTTPS certificates or allow
+   Funnel for this machine in your tailnet's policy. Open it, approve, and run the
+   command again. `--bg` keeps it on across reboots.
+2. Find the public address:
+
+   ```bash
+   tailscale funnel status
+   ```
+
+   It shows a line like `https://hoyobot.tail1234.ts.net (Funnel on)`. That
+   `https://...ts.net` address (without a trailing `/`) is the one you need.
+3. Tell the bot: `sudo nano /etc/hoyo-build-bot.env`, find the `#WEB_BASE_URL=` line,
+   remove the `#` and put your address after the `=`:
+
+   ```
+   WEB_BASE_URL=https://hoyobot.tail1234.ts.net
+   ```
+
+   Leave `#WEB_HOST=127.0.0.1` and `#WEB_PORT=8080` as they are. If you change the
+   port, use the same number in the funnel command. Save with Ctrl+O, Enter, Ctrl+X.
+4. Restart the bot:
+
+   ```bash
+   sudo systemctl restart hoyo-build-bot
+   ```
+
+5. Check that it works:
+   - `sudo journalctl -u hoyo-build-bot -n 50 --no-pager | grep "Optimizer site"`
+     shows `Optimizer site listening on 127.0.0.1:8080, links point at https://...`.
+   - `curl -s http://127.0.0.1:8080/api/hsr/meta | head -c 80` prints the start of
+     a JSON list of characters.
+   - On a phone **with Wi-Fi and Tailscale off**, open
+     `https://hoyobot.tail1234.ts.net/hsr/optimize` (your address). The page loads
+     and says the link has expired; that is right, since it has no session.
+   - In Discord, run `/hsr-optimize`. The reply has an **Open the optimizer** button.
+     Discord may need a restart of the app before the command's options change
+     (with the website on, `character` becomes optional).
+
+To switch the website off again, put the `#` back in front of `WEB_BASE_URL`,
+restart the bot, and run `sudo tailscale funnel reset`. Links are private to the
+person who ran the command and work for 2 hours; imported relics are kept in memory
+only and are gone when the link expires or the bot restarts.
 
 ## Option B: Railway, $5 per month
 

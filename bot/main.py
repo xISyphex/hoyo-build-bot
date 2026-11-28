@@ -471,6 +471,11 @@ CONE_WORDS = {"DMG": "DMG", "CriticalDamageBase": "CRIT DMG", "CriticalChanceBas
               "Vulnerability": "DMG taken by enemies", "BreakDMG": "Break DMG", "BreakDefIgnore": "DEF ignored by Break DMG"}
 
 
+# Under the Discord-only /hsr-optimize card, when the optimizer website is off (WEB_BASE_URL unset or the site failed).
+WEB_OFF_NOTE = ("-# Quick estimate from the relics your characters wear. The full optimizer website (any team, light "
+                "cone, traces, relic import) isn't switched on for this bot.")
+
+
 def optimize_text(result: optimize.Result, target: CharacterBuild, relic_set: str, planar_set: str) -> str:
     """The lines above an optimized card: what was scored, the gain and whose relic each piece is."""
     name = result.build.name
@@ -661,6 +666,7 @@ def make_optimize_command(web_on: bool = False) -> app_commands.Command:
         content = optimize_text(result, target, sets[False], sets[True])
         if excluded:
             content += f"\n-# Left alone: the relics of {', '.join(excluded)}."
+        content += "\n" + WEB_OFF_NOTE
         try:
             png = await bot.cards.render(profile, result.build)
         except Exception:
@@ -1157,7 +1163,8 @@ def make_news_command(game: str) -> app_commands.Command:
 async def help_command(interaction: discord.Interaction) -> None:
     bot: HoyoBot = interaction.client  # type: ignore[assignment]
     embeds, files, view = guide_message(bot.user.name if bot.user else "the bot", bot.lookups.per_hour,
-                                        bot.application_id, welcome=False, owner=bot.access.is_owner(interaction.user.id))
+                                        bot.application_id, welcome=False, owner=bot.access.is_owner(interaction.user.id),
+                                        web_on=getattr(bot, "web", None) is not None)
     await interaction.response.send_message(embeds=embeds, files=files, view=view, ephemeral=True)
 
 
@@ -1524,7 +1531,7 @@ class AccessGroup(app_commands.Group):
         if added:  # send them a guide to the commands
             try:
                 embeds, files, view = guide_message(bot.user.name if bot.user else "the bot", bot.lookups.per_hour,
-                                                    bot.application_id)
+                                                    bot.application_id, web_on=getattr(bot, "web", None) is not None)
                 await user.send(embeds=embeds, files=files, view=view)
                 msg += " I sent them a DM with a guide to the commands."
             except discord.HTTPException:

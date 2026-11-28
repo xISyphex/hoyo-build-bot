@@ -25,14 +25,14 @@ export function forgetToken() {
   try { sessionStorage.removeItem(KEY); } catch { /* nothing kept */ }
 }
 
-export async function api(path, { token, method = "GET", body } = {}) {
+export async function api(path, { token, method = "GET", body, raw } = {}) {
   const headers = { Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined || raw !== undefined) headers["Content-Type"] = "application/json";
   let response;
   try {
     response = await fetch(`/api/hsr/${path}`, {
-      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      method, headers, body: raw !== undefined ? raw : body === undefined ? undefined : JSON.stringify(body),
       credentials: "omit", cache: path === "meta" ? "default" : "no-store",
     });
   } catch {
