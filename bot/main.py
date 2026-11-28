@@ -1163,7 +1163,8 @@ def make_news_command(game: str) -> app_commands.Command:
 async def help_command(interaction: discord.Interaction) -> None:
     bot: HoyoBot = interaction.client  # type: ignore[assignment]
     embeds, files, view = guide_message(bot.user.name if bot.user else "the bot", bot.lookups.per_hour,
-                                        bot.application_id, welcome=False, owner=bot.access.is_owner(interaction.user.id))
+                                        bot.application_id, welcome=False, owner=bot.access.is_owner(interaction.user.id),
+                                        web_on=getattr(bot, "web", None) is not None)
     await interaction.response.send_message(embeds=embeds, files=files, view=view, ephemeral=True)
 
 
@@ -1530,7 +1531,7 @@ class AccessGroup(app_commands.Group):
         if added:  # send them a guide to the commands
             try:
                 embeds, files, view = guide_message(bot.user.name if bot.user else "the bot", bot.lookups.per_hour,
-                                                    bot.application_id)
+                                                    bot.application_id, web_on=getattr(bot, "web", None) is not None)
                 await user.send(embeds=embeds, files=files, view=view)
                 msg += " I sent them a DM with a guide to the commands."
             except discord.HTTPException:

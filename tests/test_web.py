@@ -105,6 +105,17 @@ class CommandTest(unittest.TestCase):
         self.assertEqual({p.name for p in command.parameters},
                          {"character", "relic_set", "planar_set", "speed", "uid", "server", "exclude"})
 
+    def test_guide_mentions_the_website_only_when_it_is_on(self):
+        from bot.guide import guide_message
+
+        for web_on in (False, True):
+            embeds, _, _ = guide_message("Build Bot", 15, 123, page=0, web_on=web_on)
+            field = next(f for e in embeds for f in e.fields if "/hsr-optimize" in f.value)
+            self.assertLessEqual(len(field.value), 1024)  # Discord's limit for one field
+            self.assertLessEqual(sum(len(e) for e in embeds), 6000)
+            self.assertEqual("website" in field.value, web_on)
+            self.assertEqual("Import relics" in field.value, web_on)
+
     def test_options_become_the_pages_preselection(self):
         _, builds = sample_builds(self.assets)
         chosen, unknown = optimize_preselect(self.assets, builds, "jingliu", "scholar lost", "rutilant", "on",
