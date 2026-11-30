@@ -436,6 +436,20 @@ class HsrEnemiesTest(unittest.TestCase):
         season = {"level": [{"id": 20274, "event_id_list1": [stage], "infinite_list1": waves}]}
         self.assertEqual(floor_enemies("pf", season, self.NAMES, self.TABLES, "20274")["1"][0]["hp"], 66444812)
 
+    def test_pure_fiction_starward_tags_the_boss_when_only_adds_are_corroded(self):
+        """Pure Fiction 2028 Starward: the invasion lists only the adds, never the boss. Only the boss is shown, with
+        the corrosion level (for the "VORACITY LV 3" tag) and no params (so no extra-HP lines)."""
+        from bot.hsr_enemies import floor_enemies
+        invasion = {"level": 3, "monster_param": [0.6, 0.8, 1, 3, 1.44], "monster_list": [{"monster_id": 8012040}]}
+        stage = dict(_stage(85, 1, None, [5012010], [402301002], [4034014]), invasion=invasion)
+        waves = {"1": {"elite_group": 57, "param_list": [0, 6]}, "2": {"elite_group": 57, "param_list": [0.05, 12]},
+                 "3": {"elite_group": 57, "param_list": [0.12, 45]}}
+        season = {"level": [{"id": 20285, "event_id_list": [stage], "infinite_list": waves}]}
+        found = floor_enemies("pf", season, self.NAMES, self.TABLES, "", 4)["3"]
+        self.assertEqual([e["id"] for e in found], [4034014])
+        self.assertEqual(found[0]["corrosion"], 3)
+        self.assertNotIn("voracity", found[0])
+
     def test_anomaly_arbitration_knights_and_the_king(self):
         from bot.hsr_enemies import floor_enemies
         from bot.records_hsr import _hp

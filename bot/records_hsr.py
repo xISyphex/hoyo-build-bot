@@ -459,7 +459,7 @@ def _foe(card: Image.Image, foe: Enemy, pic: Image.Image | None, box, elation: I
         card.alpha_composite(icon, (round(x), round(vy - icon.height / 2)))
         draw = ImageDraw.Draw(card)
         draw.text((x + icon.width + 6, vy), value, font=vf, fill=ROSE, anchor="lm")
-    if foe.voracity and foe.corrosion:  # "VORACITY LV 4" at the top of its screen
+    if foe.corrosion:  # "VORACITY LV 4" at the top of its screen (also when only its adds are corroded)
         f = h._raj("Bold", 12)
         label = f"VORACITY LV {foe.corrosion}"
         tw = sum(draw.textlength(ch, font=f) + 1.8 for ch in label) - 1.8

@@ -52,7 +52,7 @@ PATHS = {"moc": "en/maze/{season}.json", "pf": "en/story/{season}.json", "apoc":
 INDEXES = {"moc": "maze.json", "pf": "maze_extra.json", "apoc": "maze_boss.json", "aa": "maze_peak.json"}  # seasons
 ELATION_ICON = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/path/Elation.png"  # the path's mark
 MAX_SHOWN = 3  # enemies per node, at most
-CACHE_VERSION = 8  # 8: Voracity Corrosion from each monster's monster_param
+CACHE_VERSION = 9  # 9: a node whose corroded enemies aren't shown tags its boss with the level
 
 
 def base_id(monster_id) -> int:
@@ -278,8 +278,19 @@ def floor_enemies(mode: str, season: Any, names: dict, tables: Tables, floor_id:
                   floor_no: int = 0) -> dict[str, list[dict]]:
     """Node -> its enemies (see stages for the node keys). names: Hakushin's monster.json (names and pictures)."""
     built: dict[int, list[dict]] = {}  # a stage named twice (Anomaly Arbitration: by maze id and by place) shares one list
-    return {node: built.setdefault(id(stage), [enemy(i, stage, waves, names, tables) for i in shown_ids(stage)])
+    return {node: built.setdefault(id(stage), _tagged([enemy(i, stage, waves, names, tables) for i in shown_ids(stage)], stage))
             for node, (stage, waves) in stages(mode, season, floor_id, floor_no).items()}
+
+
+def _tagged(foes: list[dict], stage: dict) -> list[dict]:
+    """When the node has Voracity Corrosion but none of its shown enemies carries it (Pure Fiction corrodes only the
+    adds around the boss), its boss still gets the level, with no params: the card then draws only the
+    "VORACITY LV n" tag and no extra-HP lines."""
+    inv = stage.get("invasion") if isinstance(stage.get("invasion"), dict) else {}
+    level = int(_num(inv.get("level", inv.get("Level"))))
+    if foes and level > 0 and not any(f.get("corrosion") for f in foes):
+        foes[0]["corrosion"] = level
+    return foes
 
 
 # The last time a boss appeared -----------------------------------------------------------------------------------
