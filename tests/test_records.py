@@ -436,6 +436,20 @@ class HsrEnemiesTest(unittest.TestCase):
         season = {"level": [{"id": 20274, "event_id_list1": [stage], "infinite_list1": waves}]}
         self.assertEqual(floor_enemies("pf", season, self.NAMES, self.TABLES, "20274")["1"][0]["hp"], 66444812)
 
+    def test_pure_fiction_starward_tags_the_boss_when_only_adds_are_corroded(self):
+        """Pure Fiction 2028 Starward: the invasion lists only the adds, never the boss. Only the boss is shown, with
+        the corrosion level (for the "VORACITY LV 3" tag) and no params (so no extra-HP lines)."""
+        from bot.hsr_enemies import floor_enemies
+        invasion = {"level": 3, "monster_param": [0.6, 0.8, 1, 3, 1.44], "monster_list": [{"monster_id": 8012040}]}
+        stage = dict(_stage(85, 1, None, [5012010], [402301002], [4034014]), invasion=invasion)
+        waves = {"1": {"elite_group": 57, "param_list": [0, 6]}, "2": {"elite_group": 57, "param_list": [0.05, 12]},
+                 "3": {"elite_group": 57, "param_list": [0.12, 45]}}
+        season = {"level": [{"id": 20285, "event_id_list": [stage], "infinite_list": waves}]}
+        found = floor_enemies("pf", season, self.NAMES, self.TABLES, "", 4)["3"]
+        self.assertEqual([e["id"] for e in found], [4034014])
+        self.assertEqual(found[0]["corrosion"], 3)
+        self.assertNotIn("voracity", found[0])
+
     def test_anomaly_arbitration_knights_and_the_king(self):
         from bot.hsr_enemies import floor_enemies
         from bot.records_hsr import _hp
@@ -557,6 +571,103 @@ class HsrEnemiesTest(unittest.TestCase):
         rec.teams[0].enemies[0].change = 1.0
         self.assertEqual(_foes_h(rec), FOE_H + 2 * VOR_H + CHANGE_H)
 
+    def test_every_wave_of_memory_of_chaos(self):
+        """Each wave in order, each kind once with how many stand there, ranks from monster.json, the stage's HP."""
+        from bot.hsr_enemies import floor_waves
+        names = dict(self.NAMES, **{"2034010": {"en": "Warhead", "rank": "LittleBoss", "icon": "SpriteOutput/MonsterFigure/Monster_2034010.png"},
+                                    "3024013": {"en": "Silver Knight", "rank": "Elite", "icon": "SpriteOutput/MonsterFigure/Monster_3024010.png"}})
+        stage = _stage(95, 3, 164, [302401304, 2034010, 302401304], [2034010])
+        waves = floor_waves("moc", [{"id": 5512, "event_id_list1": [stage]}], names, self.TABLES, "5512")["1"]
+        self.assertEqual([[(e["name"], e["rank"], e["count"]) for e in w["enemies"]] for w in waves],
+                         [[("Silver Knight", "elite", 2), ("Warhead", "boss", 1)], [("Warhead", "boss", 1)]])
+        self.assertEqual(waves[1]["enemies"][0]["hp"], round(2557.5 * 375.438496 * 6.5))  # as on the boss panel
+        self.assertEqual(waves[0]["enemies"][0]["icon"], "https://static.nanoka.cc/assets/hsr/monstermiddleicon/Monster_3024010.webp")
+        self.assertFalse(waves[0]["endless"])
+
+    def test_pure_fiction_waves_with_their_adds(self):
+        """Pure Fiction 2028 Starward's shape: each wave's lineup, then the adds its infinite_list wave sends in, HP
+        with that wave's elite group and bonus; the corroded adds carry Voracity; the unseen spawner is left out."""
+        from bot.hsr_enemies import floor_enemies, floor_waves
+        names = dict(self.NAMES, **{"8003060": {"en": "Fictional Ensemble", "rank": "Elite",
+                                                "icon": "SpriteOutput/BattleEventIcon/Monster_Unknown.png"},
+                                    "4034014": {"en": "Flame Reaver", "rank": "LittleBoss", "icon": "SpriteOutput/MonsterFigure/Monster_4034010.png"},
+                                    "2034010": {"en": "Warhead", "rank": "MinionLv2", "icon": "SpriteOutput/MonsterFigure/Monster_2034010.png"}})
+        invasion = {"level": 3, "monster_param": [0.6, 0.8, 1, 3, 1.44], "monster_list": [{"monster_id": 2034010}]}
+        stage = dict(_stage(85, 1, None, [5034010, 5034010], [4034014]), invasion=invasion)
+        waves = {"1": {"elite_group": 57, "param_list": [0, 4], "monster_group_id_list": [8003060, 5034010, 5034010, 2034010, 5034010]},
+                 "2": {"elite_group": 57, "param_list": [0.12, 45], "monster_group_id_list": [4034014]}}
+        season = {"level": [{"id": 20285, "event_id_list": [stage], "infinite_list": waves}]}
+        found = floor_waves("pf", season, names, self.TABLES, "", 4)["3"]
+        first, last = found
+        self.assertEqual([(e["name"], e["count"]) for e in first["enemies"]], [("Yabuli", 2), ("Warhead", 0)])
+        self.assertTrue(first["endless"])  # more come in than stand at the start
+        self.assertFalse(last["endless"])
+        self.assertEqual(first["enemies"][1]["hp"], round(2557.5 * 188.263594 * 5))  # wave 1: x (1 + 4)
+        self.assertEqual((first["enemies"][1]["corrosion"], first["enemies"][1]["voracity"]), (3, [0.6, 0.8, 1, 3, 1.44]))
+        self.assertNotIn("corrosion", first["enemies"][0])
+        self.assertEqual(last["enemies"][0]["hp"], 66444812)  # the same as the boss panel
+        boss = floor_enemies("pf", season, names, self.TABLES, "", 4)["3"][0]
+        self.assertEqual((boss["hp"], boss["corrosion"]), (66444812, 3))  # its panel's tag (PR #108) as it was
+        self.assertNotIn("voracity", boss)
+
+    def test_summons_from_the_voracity_list(self):
+        """Apocalyptic Shadow lists only the boss in its waves; the corroded summons it lists join the last wave."""
+        from bot.hsr_enemies import stage_waves
+        invasion = {"level": 3, "monster_param": [0.6, 0.8, 1, 3, 1.44],
+                    "monster_list": [{"monster_id": 2034010}, {"monster_id": 302401304}]}
+        stage = dict(_stage(90, 1, 173, [302401304]), invasion=invasion)
+        waves = stage_waves(stage, [], self.NAMES, self.TABLES)
+        self.assertEqual([(e["name"], e["summon"], e["count"], bool(e.get("corrosion"))) for e in waves[0]["enemies"]],
+                         [("Silver Knight", False, 1, True), ("Warhead", True, 0, True)])
+
+    def test_waves_reach_the_teams(self):
+        rec = R.hsr_aa(F.aa())
+        rec.teams[3].key = "1104:plight|PLIGHT"
+        wave = {"enemies": [{"name": "Yabuli", "rank": "boss", "icon": "y.webp", "count": 2, "level": 95, "hp": 10,
+                             "voracity": [1, 2, 3, 4, 5], "corrosion": 4, "summon": True}], "endless": True}
+        R.set_enemies(rec, {"_waves": {"K2": [wave], "PLIGHT": [wave, wave]}})
+        self.assertEqual(rec.teams[1].waves, [R.Wave([R.Enemy("Yabuli", None, 95, 10, voracity=[1, 2, 3, 4, 5], corrosion=4,
+                                                              rank="boss", icon="y.webp", count=2, summon=True)], True)])
+        self.assertEqual(len(rec.teams[3].waves), 2)
+        self.assertEqual(rec.teams[0].waves, [])
+        # the boss's HP change moves into its wave row; the wave screen takes the boss panels' place, at least WAVES_MIN
+        from bot.records_hsr import WAVES_MIN, _foes_h, _waves_h
+        boss = {"name": "Yabuli", "art": "a", "level": 95, "hp": 10, "change": 7.5, "prev_season": "Before"}
+        R.set_enemies(rec, {"K3": [boss], "_waves": {"K3": [wave]}})
+        self.assertEqual((rec.teams[2].waves[0].enemies[0].change, rec.teams[2].waves[0].enemies[0].prev_season), (7.5, "Before"))
+        self.assertEqual(_waves_h(rec), WAVES_MIN)
+        self.assertGreater(_foes_h(rec), 0)
+        self.assertEqual(_waves_h(R.hsr_aa(F.aa())), 0)  # no waves known: the boss panels as before
+        self.assertEqual(rec.teams[1].enemies, R.hsr_aa(F.aa()).teams[1].enemies)  # HoYoLAB's boss stays
+
+    def test_enemies_kept_with_their_waves(self):
+        """The waves are found with the enemies and kept in the same file; one with an HP missing is asked for again."""
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from bot import hsr_enemies as E
+        season = {"level": [{"id": 20274, "event_id_list1": [_stage(85, 1, None, [4034014], [4034014])],
+                             "infinite_list1": {"1": {"elite_group": 57, "param_list": [0, 4], "monster_group_id_list": [2034010]},
+                                                "2": {"elite_group": 57, "param_list": [0.12, 45]}}}]}
+        files = {"manifest.json": {"hsr": {"latest": "9.9"}}, "hsr/9.9/en/story/2028.json": season,
+                 "hsr/9.9/maze_extra.json": {}, "hsr/9.9/monster.json": self.NAMES}
+
+        class Resp:
+            def __init__(self, data): self.data, self.status = data, 200 if data is not None else 404
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def json(self, content_type=None): return self.data
+
+        class Session:
+            def get(self, url): return Resp(files.get(url.split("static.nanoka.cc/", 1)[-1]))
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(E, "Tables", lambda *a: self.TABLES):
+            found = asyncio.run(E.HsrEnemies(tmp).enemies(Session(), "pf", "2028", "20274"))
+            self.assertEqual([[e["id"] for e in w["enemies"]] for w in found["_waves"]["1"]], [[4034014, 2034010], [4034014]])
+            self.assertEqual(asyncio.run(E.HsrEnemies(tmp).enemies(Session(), "pf", "2028", "20274")), found)  # kept
+            self.assertIn('"version": %d' % E.CACHE_VERSION, (Path(tmp) / "hsr_enemies.json").read_text())
+
     def test_earlier_seasons_newest_first(self):
         from bot.hsr_enemies import earlier_seasons, season_slots
         index = {"1035": {"en": "Last (1.0)"}, "1036": {"en": "Now"}, "1034": {"en": None}, "120": {"en": "Old mode"},
@@ -595,6 +706,13 @@ class HsrDrawTest(unittest.TestCase):
             rec.teams[0].enemies[0].change, rec.teams[0].enemies[0].prev_season = 12.5, "A Long Season Name Over Its Screen"
             rec.teams[0].enemies[0].voracity, rec.teams[0].enemies[0].corrosion = [0.77, 1.2, 1, 3, 1.8], 4
             rec.teams[-1].enemies = []  # not known yet: an empty screen saying so
+            lv4 = [0.77, 1.2, 1, 3, 1.8]
+            rec.teams[0].waves = [R.Wave([R.Enemy("Autonomous Wand", count=2, hp=306399, icon="boss.png"),
+                                          R.Enemy("Security Doggo With A Very Long Name Indeed", count=0, hp=275759, voracity=lv4,
+                                                  corrosion=4, icon="gone.png")], True),
+                                  R.Wave([R.Enemy("Lord of Saṃvartasthāyi, Asat Pramad", hp=86546400, bars=3, phases=[1, 1, 1.9],
+                                                  rank="boss", level=120, voracity=lv4, corrosion=4),
+                                          R.Enemy("Daybreak Squadron: Blazeweaver", rank="elite", summon=True, hp=3145675)])]
             img = Image.open(io.BytesIO(draw_records("hsr", "800069903", [rec], {"boss.png": pic, ELATION_ICON: pic})))
             self.assertEqual(img.width, W)
             self.assertGreater(img.height, 700, rec.mode)
