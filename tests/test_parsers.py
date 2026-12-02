@@ -310,6 +310,47 @@ class ZenlessTest(unittest.TestCase):
                 self.assertLessEqual(len(embed), 6000)
                 self.assertTrue(all(len(f.value) <= 1024 for f in embed.fields))
 
+    @staticmethod
+    def _agent(agent_id: int, subs=()) -> dict:
+        """A Lv. 60 agent with the core skill at F and one HP disc (with these substats)."""
+        disc = {"Id": 31041, "Level": 15, "MainPropertyList": [{"PropertyId": 11103, "PropertyValue": 550, "PropertyLevel": 1}],
+                "RandomPropertyList": list(subs)}
+        return {"Id": agent_id, "Level": 60, "PromotionLevel": 6, "TalentLevel": 0, "CoreSkillEnhancement": 6,
+                "SkillLevelList": [], "EquippedList": [{"Slot": 1, "Equipment": disc}]}
+
+    def test_armorer_crit_rate_from_crit_dmg(self):
+        # Sunbringer's core passive: +0.35% initial CRIT Rate per 1% initial CRIT DMG (HoYoLAB and Enka's site count it).
+        crit_dmg = {"PropertyId": 21103, "PropertyValue": 480, "PropertyLevel": 4}  # +19.2% CRIT DMG
+        sunbringer = zenless.parse_character(self.assets, self._agent(1601, [crit_dmg]))
+        self.assertEqual(sunbringer.name, "Sunbringer")
+        s = stats(sunbringer)
+        self.assertEqual(s["CRIT DMG"], "69.2%")
+        self.assertEqual(s["CRIT Rate"], "58.0%")  # 5% base + 28.8% core F + floor(6920 * 0.35) = 24.22%
+        # The specialty and element symbols: Armorer (new in 2.x) and Genesis Flare.
+        self.assertEqual(sunbringer.path_icon, "https://enka.network/ui/zzz/IconArmorer.png")
+        self.assertEqual(sunbringer.element_icon, "https://static.nanoka.cc/assets/zzz/IconGenesisFlare.webp")
+        self.assertEqual(sunbringer.element, "Fire")
+        # Other agents keep their CRIT Rate.
+        ellen = stats(zenless.parse_character(self.assets, self._agent(1191, [crit_dmg])))
+        self.assertEqual(ellen["CRIT Rate"], "19.4%")
+
+    def test_ben_atk_from_def(self):
+        from unittest import mock
+
+        number = lambda s, k: int(s[k].replace(",", ""))
+        ben = stats(zenless.parse_character(self.assets, self._agent(1121)))
+        with mock.patch.object(zenless, "BEN_ATK_FROM_DEF", [0] * 7):
+            plain = stats(zenless.parse_character(self.assets, self._agent(1121)))
+        # His core passive at F: ATK + 80% of DEF, as in-game and on Enka's site.
+        self.assertEqual(number(ben, "ATK") - number(plain, "ATK"), int(number(ben, "DEF") * 0.8))
+
+    def test_every_specialty_gets_a_symbol(self):
+        self.assertEqual(zenless.specialty_icon("SomethingNew"), "https://enka.network/ui/zzz/IconSomethingNew.png")
+        self.assertIsNone(zenless.specialty_icon(None))
+        from bot.card import mirror_url  # Enka missing it: the same name on Hakushin
+
+        self.assertEqual(mirror_url(zenless.specialty_icon("Armorer")), "https://static.nanoka.cc/assets/zzz/IconArmorer.webp")
+
     def test_element_fallback(self):
         self.assertEqual(zenless._element(["ZhenZhenAssault", "Physics"]), "Physical")
         self.assertEqual(zenless._element(["Wind"]), "Wind")
@@ -494,6 +535,17 @@ class StarRailResFallbackTest(unittest.TestCase):
         self.assertEqual((ashveil.name, ashveil.element), ("Ashveil", "Lightning"))
         self.assertNotEqual(stats(ashveil)["HP"], "0")
         self.assertIn("Ashveil", assets.character_names("hsr"))
+
+    def test_a_path_newer_than_the_table_keeps_its_symbol(self):
+        assets = load_assets()
+        data = fixture("hsr_live.json")
+        cid = str(data["detailInfo"]["avatarDetailList"][0]["avatarId"])
+        assets.data["hsr_characters"][cid] = {**assets.data["hsr_characters"][cid], "AvatarBaseType": "Elation"}
+        build = starrail.parse_profile(assets, "800069903", data).characters[0]
+        self.assertEqual(build.path_icon, starrail.SRR_PATH_ICONS + "Elation.png")
+        assets.data["hsr_characters"][cid]["AvatarBaseType"] = "Brandnew"  # not in PATH_ICONS yet: its own name
+        build = starrail.parse_profile(assets, "800069903", data).characters[0]
+        self.assertEqual(build.path_icon, starrail.SRR_PATH_ICONS + "Brandnew.png")
 
 
 class OutfitTest(unittest.TestCase):

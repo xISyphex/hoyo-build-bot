@@ -259,7 +259,8 @@ def parse_character(assets: Assets, info: dict) -> CharacterBuild:
         set_bonuses=set_bonuses,
         notes=notes,
         art_url=char.get("Art") or f"{SRR_IMAGES}character_portrait/{avatar_id}.png",  # "Art": bot/unreleased.py
-        path_icon=f"{SRR_PATH_ICONS}{PATH_ICONS[path]}.png" if (path := char.get("AvatarBaseType")) in PATH_ICONS else None,
+        # a Path newer than this table keeps its own name, so its symbol still shows once StarRailRes has it
+        path_icon=f"{SRR_PATH_ICONS}{PATH_ICONS.get(path, path)}.png" if (path := char.get("AvatarBaseType")) else None,
         element_icon=f"{SRR_ELEMENT_ICONS}{element}.png" if element in ELEMENTS else None,
         cons_icons=char.get("RankIcons") or _eidolon_icons(assets, avatar_id),
         calc=calc,

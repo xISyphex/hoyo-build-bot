@@ -56,7 +56,7 @@ class CharacterBuild:
     element_icon: str | None = None  # element symbol, shown in the info row and behind the badge number
     outfit_icon: str | None = None  # the character's icon in the outfit (skin) they wear, when they wear one
     cons_icons: list[str] = field(default_factory=list)  # constellation / eidolon icons in unlock order (ZZZ has none)
-    source: str = "enka"  # "hoyolab" for characters that aren't on the in-game showcase
+    source: str = "enka"  # "hoyolab" for characters read from HoYoLAB (off the showcase, or a linked UID's own data)
     optimized: bool = False  # wearing the best pieces found among the player's relics (bot/optimize.py)
     score: float | None = None  # optimized builds: the damage score the pieces were picked by
     score_gain: float | None = None  # ... and its change against what the character wears now, in percent

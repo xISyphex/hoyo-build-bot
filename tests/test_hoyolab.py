@@ -19,8 +19,8 @@ from bot.hoyolab import NOTE, HoyolabClient, HoyolabError, genshin_build, starra
 import json
 
 from bot.hoyolab_links import LinkStore, cookie_string, games_of, load_key
-from bot.main import pick, with_hoyolab
-from bot.models import PlayerProfile
+from bot.main import hoyolab_first, pick, with_hoyolab
+from bot.models import CharacterBuild, PlayerProfile
 
 
 def _prop(t, name, filter_name=None):
@@ -273,6 +273,90 @@ class HoyolabBuildTest(unittest.TestCase):
         self.assertIsNone(pick(bot, "genshin", merged, "Fischl"))
 
 
+def _build(name: str, cid: str, source: str = "enka", raw: dict | None = None, game: str = "genshin") -> CharacterBuild:
+    build = CharacterBuild(game, cid, name, 90, 5, "Hydro", 0, None, [], [], None, [], [], source=source)
+    build.raw = raw or {}
+    return build
+
+
+class LinkedFirstTest(unittest.TestCase):
+    """A UID its owner linked with /hoyolab link reads HoYoLAB first; anyone else's reads the showcase first."""
+
+    UID = "800069903"
+
+    def setUp(self):
+        self.showcase = PlayerProfile("genshin", self.UID, "Someone", 60,
+                                      [_build("Furina", "10000089", raw={"avatarId": 10000089}), _build("Nahida", "10000073")],
+                                      60, "")
+        self.hoyolab = [_build("Furina", "10000089", "hoyolab"), _build("Xiangling", "10000023", "hoyolab")]
+
+    def test_hoyolab_builds_replace_the_showcase_ones(self):
+        merged = hoyolab_first(self.showcase, self.hoyolab)
+        self.assertEqual([(c.name, c.source) for c in merged.characters],
+                         [("Furina", "hoyolab"), ("Nahida", "enka"), ("Xiangling", "hoyolab")])
+        # The showcase entry rides along, so gear_from still works.
+        self.assertEqual(merged.characters[0].raw, {"avatarId": 10000089})
+        self.assertEqual(self.hoyolab[0].raw, {})  # the cached HoYoLAB build itself is left alone
+
+    def _run(self, linked: bool, hoyolab_result):
+        from unittest import mock
+
+        from bot.main import make_command
+
+        enka_calls, hoyolab_calls, shown, sent = [], [], [], []
+
+        async def enka_fetch(game, uid):
+            enka_calls.append(uid)
+            return self.showcase
+
+        async def hoyolab_fetch(game, uid):
+            hoyolab_calls.append(uid)
+            if isinstance(hoyolab_result, Exception):
+                raise hoyolab_result
+            return hoyolab_result
+
+        async def render(bot, profile, build, donor=None):
+            shown.append(build)
+            return {"content": None, "embed": None}
+
+        async def defer(**kwargs):
+            pass
+
+        async def send(*args, **kwargs):
+            sent.append(kwargs.get("content") or (args[0] if args else None))
+
+        bot = SimpleNamespace(
+            claims=SimpleNamespace(get=lambda *a: None), links=None, access=SimpleNamespace(is_owner=lambda user: True),
+            enka=SimpleNamespace(fetch=enka_fetch),
+            hoyolab=SimpleNamespace(available=lambda game, uid: True, linked=lambda game, uid: linked,
+                                    fetch=hoyolab_fetch, cached=lambda game, uid: None),
+            unreleased=SimpleNamespace(build=lambda *a: None), assets=Assets("data"))
+        bot.assets.load()
+        interaction = SimpleNamespace(client=bot, user=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=defer), followup=SimpleNamespace(send=send))
+        with mock.patch("bot.main.render", render):
+            asyncio.run(make_command("genshin").callback(interaction, "Furina", None, self.UID, None))
+        return enka_calls, hoyolab_calls, shown, sent
+
+    def test_linked_uid_shows_hoyolab_data(self):
+        enka, hoyolab, shown, sent = self._run(True, self.hoyolab)
+        self.assertEqual((enka, hoyolab), ([self.UID], [self.UID]))
+        self.assertEqual(shown[0].source, "hoyolab")
+        self.assertEqual(sent, [None])
+
+    def test_linked_uid_falls_back_to_the_showcase(self):
+        expired = HoyolabError("Their HoYoLAB link has expired. They can run `/hoyolab link` again.")
+        enka, hoyolab, shown, sent = self._run(True, expired)
+        self.assertEqual(len(hoyolab), 1)  # not asked a second time
+        self.assertEqual(shown[0].source, "enka")
+        self.assertIn("link has expired", sent[0])
+
+    def test_unlinked_uid_reads_the_showcase_first(self):  # e.g. read with the server's own HoYoLAB login
+        enka, hoyolab, shown, sent = self._run(False, self.hoyolab)
+        self.assertEqual((enka, hoyolab), ([self.UID], []))
+        self.assertEqual(shown[0].source, "enka")
+
+
 class HoyolabClientTest(unittest.TestCase):
     def setUp(self):
         self.client = HoyolabClient("ltuid_v2=1; ltoken_v2=v2_x; ltmid_v2=y", Assets("data"))
@@ -389,6 +473,10 @@ class LinkTest(unittest.TestCase):
         self.assertTrue(own)
         self.assertEqual(dict(linked.cookie_manager.cookies)["ltuid_v2"], "1")
         self.assertFalse(client.available("hsr", "800069903"))
+        self.assertFalse(client.linked("hsr", "800069903"))
+        self.links.link(43, "ltuid_v2=2; ltoken_v2=v2_y; ltmid_v2=n", {"hsr": ["800069903"]})
+        self.assertTrue(client.linked("hsr", "800069903"))  # its owner's own login: read HoYoLAB first
+        self.links.unlink(43)
         self.links.unlink(42)
         client.forget({"hsr": ["714485603"]})
         self.assertFalse(client.available("hsr", "714485603"))
