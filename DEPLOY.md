@@ -121,6 +121,10 @@ ever paste it into Railway; never put it in a file in this repository.
    service on the project canvas, or **+ Create** → **Volume**) with mount path
    `/app/data`. The bot then keeps its downloaded
    game data across restarts instead of re-downloading it on each start.
+   If people use `/hoyolab link`, also add a `HOYOLAB_LINKS_KEY` variable (any
+   key made with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`):
+   without it the key is made inside the container, which every redeploy
+   replaces, and everyone would have to link again after each update.
 7. Open **Deployments** → the latest one → **View Logs**. When you see a line
    ending in `has connected to Gateway`, the bot is online in Discord.
 

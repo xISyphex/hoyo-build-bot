@@ -145,6 +145,22 @@ their own `ltuid_v2`, `ltoken_v2` and `ltmid_v2` cookies into a private form;
 lookups of the UIDs on that HoYoLAB account then use their login and show every
 character. `/hoyolab unlink` deletes it and `/hoyolab status` shows what's linked.
 
+For a linked UID, `/genshin`, `/hsr` and `/zzz` use HoYoLAB first: the player's
+own HoYoLAB data replaces the showcase's for every character it has (cards say
+"via HoYoLAB"), and the showcase is only the fallback, for characters HoYoLAB
+lacks or when HoYoLAB can't be read (an expired link is then mentioned under the
+card). Unlinked UIDs, including ones read with `HOYOLAB_COOKIES`, still use the
+showcase first. `gear_from` keeps working on such cards.
+
+The bot never removes a link by itself. A link stops working when HoYoLAB ends
+the login its cookies belong to, for example when the person logs out of
+hoyolab.com in that browser or HoYoLAB signs that session out, and the bot then
+says the link has expired until they run `/hoyolab link` again. The bot can't
+extend that: the only HoYoLAB token that can renew these cookies (`stoken_v2`)
+isn't available on hoyolab.com. Copying the cookies from a private/incognito
+window and closing it without logging out keeps them from ending with the
+everyday browser session.
+
 `python -m bot.hoyolab_check genshin|hsr|zzz UID` prints what HoYoLAB sends
 for one player (no names or cookies), to check the setup on the server.
 
@@ -155,7 +171,10 @@ for one player (no names or cookies), to check the setup on the server.
   base stats, traces, relic main/sub stats, set bonuses, unconditional light cone
   passives), matching the in-game character screen.
 - **ZZZ:** computed with the formulas in Enka's ZZZ docs. W-Engine and disc main
-  stats use Enka's approximate formulas, which can be off by about 1.
+  stats use Enka's approximate formulas, which can be off by about 1. Panel
+  stats that come from other stats are added last, as in-game: Armorer agents
+  (Sunbringer, Claret) get 0.35% CRIT Rate per 1% CRIT DMG, and Ben's core skill
+  adds a share of his DEF to his ATK.
 
 Game data (names, base stats) is downloaded from Enka's
 [API-docs store](https://github.com/EnkaNetwork/API-docs/tree/master/store) on
