@@ -1,7 +1,7 @@
 """Star Rail's battle records as the same navigation hologram as its build card: the bridge's star map behind cyan
 holo screens with cut corners, each mode a screen with its totals on small readouts, each node a screen with its
-enemies whole on top (name, level, HP), the team's characters on projected tiles under them and the node's own result
-under those, and the stars in gold."""
+boss wave's enemies whole on top (name, level, HP), every wave's enemies in small rows under them, the team's
+characters on projected tiles under those and the node's own result at the foot, and the stars in gold."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import functools
 import io
 import math
 import random
+import re
 import unicodedata
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -19,7 +20,7 @@ from . import record_icons as icons
 from . import records_card as rc
 from .card_zzz import _nine_slice
 from .hsr_enemies import ELATION_ICON, voracity_extra
-from .records import Enemy, Member, Record, Team, copies_label
+from .records import Enemy, Member, Record, Team, Wave, copies_label
 from .records_zzz import _foil_text
 
 W = rc.W  # as wide as the other games' records
@@ -47,6 +48,12 @@ SIDE_H = 220  # a stage's own numbers beside its screen, centred on it
 FOE_GAP = 8
 STAGE_H = 46  # the line over a stage of its own (the King)
 SIDE_W = 150  # a stage's own numbers, as readouts beside its screen
+WAVE_PAD = 10  # the wave rows' screen: its padding
+WAVE_HEAD = 24  # a wave's "WAVE 1" line
+WAVE_LINE = 44  # an enemy's row in it: portrait, name, HP, then its rank and Voracity
+WAVE_GAP = 6  # between two waves
+PORT = 36  # the portrait's size
+RANK_COLOR = {"boss": GOLD, "elite": (196, 160, 255)}  # the portrait's rim and the tag: bosses gold, elites purple
 MODE_LIGHT = {"moc": (255, 112, 146), "pf": (120, 182, 255), "apoc": (255, 196, 92), "aa": (110, 230, 210)}
 COPY_COLOR = {5: GOLD, 4: (196, 160, 255)}  # an eidolon / superimposition by rarity: 5★ gold, 4★ purple
 RARITY_GLOW = {5: ((150, 112, 44), (34, 26, 10)), 4: ((112, 76, 170), (24, 16, 44))}  # 5★ gold, 4★ purple
@@ -69,9 +76,9 @@ def _perfect(mode: str, kind: str, value: str, total: bool = False) -> bool:
 MODE_FILL = (2, 24, 34, 190)
 
 
-def _team_h(chips: bool, foes: int = 0) -> int:
-    """foes: the enemies' row's height (0 when there's none, see _foes_h)."""
-    return LABEL_H + 6 + (foes + 12 if foes else 0) + TILE_H + 14 + (CHIPS_H if chips else 0)
+def _team_h(chips: bool, foes: int = 0, waves: int = 0) -> int:
+    """foes: the enemies' row's height (0 when there's none, see _foes_h); waves: the wave rows' (see _waves_h)."""
+    return LABEL_H + 6 + (foes + 12 if foes else 0) + (waves + 12 if waves else 0) + TILE_H + 14 + (CHIPS_H if chips else 0)
 
 
 @functools.lru_cache(maxsize=64)
@@ -508,9 +515,10 @@ def _foes(card: Image.Image, foes: list[Enemy], images: dict, x0: float, x1: flo
         x += w + FOE_GAP
 
 
-def _team(card: Image.Image, team: Team, images: dict, box, chips: bool, mode: str = "", foes: int = 0) -> None:
-    """A node on its own screen: a waypoint and its name, its enemies, the team's characters on tiles under them and
-    its results under those."""
+def _team(card: Image.Image, team: Team, images: dict, box, chips: bool, mode: str = "", foes: int = 0,
+          waves: int = 0) -> None:
+    """A node on its own screen: a waypoint and its name, its boss wave's enemies, every wave's enemies in rows under
+    them, the team's characters on tiles under those and its results at the foot."""
     x0, y0, x1, y1 = box
     _box(card, box, TEAM_FILL, 100, 12)
     draw = ImageDraw.Draw(card)
@@ -524,6 +532,10 @@ def _team(card: Image.Image, team: Team, images: dict, box, chips: bool, mode: s
     if foes:
         _foes(card, team.enemies, images, x0 + 14, x1 - 14, top, foes)
         top += foes + 12
+    if waves:
+        level = next((e.level for e in team.enemies if e.level), 0)
+        _waves(card, team.waves, images, x0 + 14, x1 - 14, top, waves, level)
+        top += waves + 12
     members = team.members[:4]
     row = len(members) * TILE_W + max(0, len(members) - 1) * TILE_GAP
     x = round((x0 + x1 - row) / 2)
@@ -603,13 +615,142 @@ def _floors(card: Image.Image, floors: list[tuple[str, int, int, bool]], x0: flo
         x += w + gap
 
 
+def _waves_h(record: Record) -> int:
+    """The wave rows' height on this record's nodes: as tall as the node with the most rows needs; 0 without any."""
+    def one(team: Team) -> int:
+        waves = [w for w in team.waves if w.enemies]
+        if not waves:
+            return 0
+        return 2 * WAVE_PAD + sum(WAVE_HEAD + WAVE_LINE * len(w.enemies) for w in waves) + WAVE_GAP * (len(waves) - 1)
+    return max((one(t) for t in record.teams), default=0)
+
+
+def _short(name: str) -> str:
+    """A long name's own part: 'Ichor Memosprite: Winged Serpent' -> 'Winged Serpent', 'Lord of Ash, Asat Pramad'
+    -> 'Asat Pramad'."""
+    return re.split(r"[:,]", name)[-1].strip() or name
+
+
+def _portrait(card: Image.Image, foe: Enemy, pic: Image.Image | None, x: float, y: float) -> None:
+    """An enemy's small portrait on a tile with a cut corner, its rim gold for a boss, purple for an elite; a
+    corroded one ringed in rose with a "V" pip at its foot."""
+    k, n = SS, PORT
+    tile = Image.new("RGBA", (n, n), (6, 22, 32, 255))
+    if pic is not None:
+        tile.alpha_composite(rc._cover(pic, n, n, top=True), (0, 0))
+    mask = Image.new("L", (n * k, n * k), 0)
+    shape = h._cut((0, 0, n * k - 1, n * k - 1), 7 * k)
+    ImageDraw.Draw(mask).polygon(shape, fill=255)
+    tile.putalpha(ImageChops.multiply(tile.getchannel("A"), mask.resize((n, n), Image.LANCZOS)))
+    card.alpha_composite(tile, (round(x), round(y)))
+    rim = Image.new("RGBA", (n * k, n * k), (0, 0, 0, 0))
+    ImageDraw.Draw(rim).line(shape + shape[:1], fill=RANK_COLOR.get(foe.rank, HOLO) + (230 if foe.rank else 110,),
+                             width=(2 if foe.rank else 1) * k)
+    card.alpha_composite(rim.resize((n, n), Image.LANCZOS), (round(x), round(y)))
+    if foe.corrosion:
+        draw = ImageDraw.Draw(card)
+        draw.polygon(h._cut((x - 3, y - 3, x + n + 2, y + n + 2), 9), outline=ROSE_DIM)
+        px, py = x + n - 7, y + n - 4
+        draw.rounded_rectangle((px - 7, py - 7, px + 7, py + 7), radius=3, fill=(14, 6, 12), outline=ROSE)
+        draw.text((px, py), "V", font=h._raj("Bold", 12), fill=ROSE, anchor="mm")
+
+
+def _wave_row(card: Image.Image, foe: Enemy, images: dict, elation, x0: float, x1: float, y: float, level: int) -> None:
+    """One kind of enemy in a wave: its portrait, its name with how many stand at the start, its HP on the right, and
+    under them its rank (boss / elite), its level when it isn't the node's, and its Voracity HP."""
+    _portrait(card, foe, images.get(foe.icon or ""), x0, y + (WAVE_LINE - PORT) / 2)
+    draw = ImageDraw.Draw(card)
+    tx = x0 + PORT + 10
+    small, big = h._raj("Bold", 10), h._raj("Bold", 15)
+    label_w = lambda t, f=small, s=1.4: sum(draw.textlength(ch, font=f) + s for ch in t) - s  # noqa: E731
+    tags = []  # the second line's left side: (text, colour)
+    if foe.rank:
+        tags.append((foe.rank.upper(), RANK_COLOR[foe.rank]))
+    if foe.summon:
+        tags.append(("SUMMON", DIM))
+    if foe.level and level and foe.level != level:
+        tags.append((f"LV {foe.level}", DIM))
+    vor = voracity_extra(foe.hp, foe.bars, foe.phases, foe.voracity, foe.corrosion)
+    two = bool(tags or vor)
+    y1 = y + (14 if two else WAVE_LINE / 2)
+    y2 = y + 32
+    nf = h._raj("Bold", 15)
+    count = f"×{foe.count}" if foe.count > 1 else ""
+    cw = draw.textlength(count, font=nf) + 5 if count else 0
+    name = _typeable(foe.name or "Unknown", nf)
+    names = [name, _short(name)]
+    value, hp_w = _hp(foe) if foe.hp else "", 0
+    for size in (15, 14, 13, 12, 11):  # the HP's digits get smaller before the name is cut short
+        big = h._raj("Bold", size)
+        hp_w = label_w("HP") + 4 + draw.textlength(value, font=big) if value else 0
+        room = x1 - tx - hp_w - 12 - cw
+        if any(draw.textlength(n, font=nf) <= room for n in names):
+            break
+    name = next((n for n in names if draw.textlength(n, font=nf) <= room), base._fit_text(draw, names[-1], nf, room))
+    if value:
+        hx = x1 - hp_w
+        h._spaced(draw, (hx, y1 + 1), "HP", small, DIM, 1.4)
+        draw.text((hx + label_w("HP") + 4, y1), value, font=big, fill=HOLO, anchor="lm")
+    draw.text((tx, y1), name, font=nf, fill=TEXT, anchor="lm")
+    if count:
+        draw.text((tx + draw.textlength(name, font=nf) + 5, y1), count, font=nf, fill=HOLO, anchor="lm")
+    x = tx
+    for text, colour in tags:
+        h._spaced(draw, (x, y2), text, small, colour, 1.4)
+        x += label_w(text) + 10
+    if vor:  # [Elation's mark] +x  [struck mark] +y, from the right
+        vf = h._raj("Bold", 13)
+        rx = x1
+        for i, (extra, _) in reversed(list(enumerate(vor))):
+            text = f"+{extra:,}"
+            rx -= draw.textlength(text, font=vf)
+            draw.text((rx, y2), text, font=vf, fill=ROSE, anchor="lm")
+            icon = _mark(elation, crossed=i == 1, size=14)
+            rx -= icon.width + 4
+            card.alpha_composite(icon, (round(rx), round(y2 - icon.height / 2)))
+            draw = ImageDraw.Draw(card)
+            rx -= 12
+
+
+def _waves(card: Image.Image, waves: list[Wave], images: dict, x0: float, x1: float, y: float, wh: int,
+           level: int) -> None:
+    """A node's every wave on its own screen under its boss: "WAVE 1" over a row per kind of enemy (see _wave_row),
+    with "MORE KEEP COMING" on a Pure Fiction wave whose adds keep coming."""
+    waves = [w for w in waves if w.enemies]
+    if not waves:
+        return
+    _box(card, (x0, y, x1, y + wh), (2, 16, 26, 150), 70, 10)
+    elation = images.get(ELATION_ICON)
+    ix0, ix1 = x0 + 12, x1 - 12
+    yy = y + WAVE_PAD
+    f, nf = h._raj("Bold", 12), h._raj("Bold", 10)
+    for i, wave in enumerate(waves, 1):
+        draw = ImageDraw.Draw(card)
+        cy = yy + WAVE_HEAD / 2
+        text = f"WAVE {i}"
+        tw = sum(draw.textlength(ch, font=f) + 2.6 for ch in text) - 2.6
+        h._spaced(draw, (ix0, cy), text, f, HOLO, 2.6)
+        end = ix1
+        if wave.endless:
+            note = "MORE KEEP COMING"
+            nw = sum(draw.textlength(ch, font=nf) + 1.8 for ch in note) - 1.8
+            h._spaced(draw, (ix1 - nw, cy), note, nf, DIM, 1.8)
+            end = ix1 - nw - 10
+        draw.line((ix0 + tw + 10, cy, end, cy), fill=HOLO + (60,), width=1)
+        yy += WAVE_HEAD
+        for foe in wave.enemies:
+            _wave_row(card, foe, images, elation, ix0, ix1, yy, level)
+            yy += WAVE_LINE
+        yy += WAVE_GAP
+
+
 def _section_h(record: Record) -> int:
     if record.empty or not record.teams:
         return HEAD + 50
     chips = any(t.chips for t in record.teams)
     foes = _foes_h(record)
     rows = rc._rows(record)
-    return HEAD + (FLOORS_H if record.floors else 0) + sum(_team_h(chips, foes) + GAP + (STAGE_H if head else 0) for head, _ in rows) - GAP + INNER
+    return HEAD + (FLOORS_H if record.floors else 0) + sum(_team_h(chips, foes, _waves_h(record)) + GAP + (STAGE_H if head else 0) for head, _ in rows) - GAP + INNER
 
 
 def draw_records(uid: str, records: list[Record], images: dict[str, Image.Image], nickname: str | None = None) -> bytes:
@@ -656,8 +797,8 @@ def draw_records(uid: str, records: list[Record], images: dict[str, Image.Image]
             y += sh + GAP
             continue
         chips = any(t.chips for t in record.teams)
-        foes = _foes_h(record)
-        th = _team_h(chips, foes)
+        foes, waves = _foes_h(record), _waves_h(record)
+        th = _team_h(chips, foes, waves)
         by = y + HEAD
         col_w = (W - 2 * PAD - 2 * INNER - 2 * GAP) // 3
         for head, row in rc._rows(record):
@@ -669,7 +810,7 @@ def draw_records(uid: str, records: list[Record], images: dict[str, Image.Image]
             for team in row:
                 if team.plight:
                     rc._shimmer(card, (bx, by, bx + col_w, by + th))
-                _team(card, team, images, (bx, by, bx + col_w, by + th), chips, record.mode, foes)
+                _team(card, team, images, (bx, by, bx + col_w, by + th), chips, record.mode, foes, waves)
                 inset = max(16, (th - SIDE_H) // 2)  # as tall as a readout needs, centred on the screen
                 edge = bx - 2 * GAP
                 for label, value in reversed(team.left):

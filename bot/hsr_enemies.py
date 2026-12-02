@@ -13,7 +13,8 @@ A floor's two halves are its "event_id_list1" / "event_id_list2" (the Starward f
 stage: its level, its HP growth curve ("hard_level_group"), an HP scale ("elite_group"; Pure Fiction and Anomaly
 Arbitration put it on each wave under "infinite_list") and its waves of monster ids ("monster_list").
 
-A node shows the enemies of its last wave (the boss wave), each kind once. An enemy's HP is worked out exactly as
+A node shows the enemies of its last wave (the boss wave), each kind once, on big panels, and under them every wave
+with all its enemies (see stage_waves). An enemy's HP is worked out exactly as
 hsr.nanoka.cc does it (its function in _app/immutable/chunks/BEQWqNLk.js, checked against its pages):
 
     HPBase × HPModifyRatio × EliteGroup.HPRatio × HardLevelGroup[stage group, stage level].HPRatio
@@ -52,7 +53,8 @@ PATHS = {"moc": "en/maze/{season}.json", "pf": "en/story/{season}.json", "apoc":
 INDEXES = {"moc": "maze.json", "pf": "maze_extra.json", "apoc": "maze_boss.json", "aa": "maze_peak.json"}  # seasons
 ELATION_ICON = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/path/Elation.png"  # the path's mark
 MAX_SHOWN = 3  # enemies per node, at most
-CACHE_VERSION = 9  # 9: a node whose corroded enemies aren't shown tags its boss with the level
+CACHE_VERSION = 10  # 10: each node's waves with all their enemies, under "_waves"
+RANKS = {"BigBoss": "boss", "LittleBoss": "boss", "Elite": "elite"}  # monster.json's rank; the rest are adds
 
 
 def base_id(monster_id) -> int:
@@ -67,6 +69,14 @@ def art_url(image_path: str | None) -> str | None:
         return None
     stem = image_path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     return f"{HAKUSHIN}/assets/hsr/monsterfigure/{stem}.webp"
+
+
+def icon_url(image_path: str | None) -> str | None:
+    """The monster's portrait (its figure cropped to the upper body) on Hakushin, for the wave rows."""
+    if not image_path:
+        return None
+    stem = image_path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return f"{HAKUSHIN}/assets/hsr/monstermiddleicon/{stem}.webp"
 
 
 def clean(name: str | None) -> str:
@@ -194,14 +204,67 @@ def stages(mode: str, season: Any, floor_id: str = "", floor_no: int = 0) -> dic
     return out
 
 
+def _lineup(wave: dict) -> list[int]:
+    """A wave's monster ids in the order they stand ("monster0", "monster1", ...), repeats kept."""
+    return [int(wave[k]) for k in sorted(wave, key=lambda k: int(re.sub(r"\D", "", k) or 0)) if wave[k]]
+
+
 def shown_ids(stage: dict) -> list[int]:
     """The enemies a node shows: its last wave's, each kind once, in the order they stand."""
     waves = [w for w in stage.get("monster_list") or () if isinstance(w, dict) and w]
     if not waves:
         return []
-    last = waves[-1]
-    ids = [last[k] for k in sorted(last, key=lambda k: int(re.sub(r"\D", "", k) or 0)) if last[k]]
-    return list(dict.fromkeys(int(i) for i in ids))[:MAX_SHOWN]
+    return list(dict.fromkeys(_lineup(waves[-1])))[:MAX_SHOWN]
+
+
+def stage_waves(stage: dict, waves: list[dict], names: dict, tables: Tables) -> list[dict]:
+    """Every wave of a stage, in order, as {"enemies": [...], "endless": bool}. A wave's enemies are those standing
+    at its start ("monster_list") and, for a wave-based stage (Pure Fiction, Anomaly Arbitration), those its
+    "infinite_list" wave sends in ("monster_group_id_list": Pure Fiction's adds keep coming from it, "endless"), each
+    kind (variant id) once: {"id", "name", "rank" ("boss", "elite" or "" for an add), "icon", "count" (how many stand
+    at the start, 0 for one that only comes in later), "level", "hp", "bars", "phases"}, and Voracity as for the boss
+    (see voracity). HP is worked out with that wave's elite group and HP bonus. A monster without a figure (Pure
+    Fiction's "Fictional Ensemble", the unseen spawner) is left out. Enemies the stage's Voracity Corrosion lists that
+    stand in no wave are the boss's summons (Apocalyptic Shadow's "Daybreak Squadron"): they join the last wave with
+    "summon" set."""
+    lineups = [_lineup(w) for w in stage.get("monster_list") or () if isinstance(w, dict) and w]
+    inv = stage.get("invasion") if isinstance(stage.get("invasion"), dict) else {}
+    corroded = [int(_num(m.get("monster_id", m.get("MonsterID")))) for m in inv.get("monster_list", inv.get("MonsterList")) or ()
+                if isinstance(m, dict)]
+    count = max(len(lineups), len(waves))
+    pools = [[int(_num(m)) for m in (waves[min(i, len(waves) - 1)] if waves else {}).get("monster_group_id_list") or ()
+              if _num(m)] for i in range(count)]
+    seen = {base_id(m) for ids in lineups + pools for m in ids}
+    summons = [m for m in dict.fromkeys(corroded) if m and base_id(m) not in seen]
+    out = []
+    for i in range(count):
+        on = lineups[i] if i < len(lineups) else []
+        wave = waves[min(i, len(waves) - 1)] if waves else None
+        pool = pools[i]
+        foes = []
+        for mid in dict.fromkeys(on + pool + (summons if i == count - 1 else [])):
+            info = names.get(str(base_id(mid))) or {}
+            if info.get("icon") and "MonsterFigure" not in info["icon"]:
+                continue
+            worked = tables.hp(mid, stage, wave) or {}
+            phases = worked.get("phases") or [1.0]
+            foes.append({"id": mid, "name": clean(info.get("en")), "rank": RANKS.get(info.get("rank"), ""),
+                         "icon": icon_url(info.get("icon")), "count": on.count(mid), "level": int(_num(stage.get("level"))),
+                         "hp": worked.get("hp"), "bars": worked.get("bars", 1),
+                         "phases": phases if len(phases) > 1 and len(set(phases)) > 1 else [],
+                         "summon": mid in summons and mid not in on + pool}
+                        | (voracity(mid, stage) or voracity(base_id(mid), stage)))
+        if foes:
+            out.append({"enemies": foes, "endless": len(pool) > len(on)})
+    return out
+
+
+def floor_waves(mode: str, season: Any, names: dict, tables: Tables, floor_id: str = "",
+                floor_no: int = 0) -> dict[str, list[dict]]:
+    """Node -> its waves (see stage_waves and stages)."""
+    built: dict[int, list[dict]] = {}
+    return {node: built.setdefault(id(stage), stage_waves(stage, waves, names, tables))
+            for node, (stage, waves) in stages(mode, season, floor_id, floor_no).items()}
 
 
 def enemy(monster_id: int, stage: dict, waves: list[dict], names: dict, tables: Tables) -> dict:
@@ -431,13 +494,14 @@ class HsrEnemies:
                 self.tables = {version: (Tables(hard or [], elite or [], infinite or [], values or {}), names or {})}
             tables, names = self.tables[version]
             out = floor_enemies(mode, data, names, tables, floor, floor_no)
+            waves = floor_waves(mode, data, names, tables, floor, floor_no)
             try:
                 others = [v for v in versions if v != version]
                 await asyncio.wait_for(self._history(get, [version, *others], mode, season, data, floor, floor_no, out), 45)
                 out["_history"] = []  # looked back all the way (kept, so it isn't done again)
             except Exception as exc:
                 log.info("No full %s history for %s: %s", mode, season, exc)
-            return out
+            return out | {"_waves": waves}
         return {}
 
     async def _history(self, get, versions: list[str], mode: str, season: str, data, floor: str, floor_no: int,
@@ -469,7 +533,8 @@ class HsrEnemies:
             log.exception("Could not save %s", self.seasons_path)
 
     async def enemies(self, session, mode: str, season, floor="", floor_no: int = 0) -> dict[str, list[dict]]:
-        """Node -> its enemies for this floor (empty when Hakushin doesn't know it)."""
+        """Node -> its enemies for this floor (empty when Hakushin doesn't know it), and under "_waves" node -> its
+        waves (see stage_waves)."""
         if mode not in PATHS or not season or (mode != "aa" and not (floor or floor_no)):
             return {}
         key = f"{mode}/{season}/{floor or floor_no}" if mode != "aa" else f"aa/{season}"
@@ -480,7 +545,10 @@ class HsrEnemies:
                 log.info("No %s enemies for %s: %s", mode, key, exc)
                 found = {}
             looked_back = found.pop("_history", None) is not None
-            if found and looked_back and all(e.get("hp") for es in found.values() for e in es):
+            waves = found.get("_waves") or {}
+            shown = [e for n, es in found.items() if n != "_waves" for e in es]
+            in_waves = [e for ws in waves.values() for w in ws for e in w.get("enemies") or ()]
+            if shown and looked_back and all(e.get("hp") for e in shown + in_waves):
                 self.known[key] = found
                 try:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
