@@ -52,6 +52,9 @@ WAVE_PAD = 10  # the wave rows' screen: its padding
 WAVE_HEAD = 24  # a wave's "WAVE 1" line
 WAVE_LINE = 44  # an enemy's row in it: portrait, name, HP, then its rank and Voracity
 WAVE_GAP = 6  # between two waves
+WAVE_MORE = 18  # a third line for a corroded enemy with an HP change (the change goes under its Voracity)
+WAVES_MIN = 300  # the wave screen at least this tall, so the boss behind the rows still shows
+BOSS_FADE = 0.42  # the boss behind the rows at most this opaque, fainter where the rows are
 PORT = 36  # the portrait's size
 RANK_COLOR = {"boss": GOLD, "elite": (196, 160, 255)}  # the portrait's rim and the tag: bosses gold, elites purple
 MODE_LIGHT = {"moc": (255, 112, 146), "pf": (120, 182, 255), "apoc": (255, 196, 92), "aa": (110, 230, 210)}
@@ -517,8 +520,8 @@ def _foes(card: Image.Image, foes: list[Enemy], images: dict, x0: float, x1: flo
 
 def _team(card: Image.Image, team: Team, images: dict, box, chips: bool, mode: str = "", foes: int = 0,
           waves: int = 0) -> None:
-    """A node on its own screen: a waypoint and its name, its boss wave's enemies, every wave's enemies in rows under
-    them, the team's characters on tiles under those and its results at the foot."""
+    """A node on its own screen: a waypoint and its name, every wave's enemies in rows over the boss (else the boss
+    wave's enemies on their own panels), the team's characters on tiles under those and its results at the foot."""
     x0, y0, x1, y1 = box
     _box(card, box, TEAM_FILL, 100, 12)
     draw = ImageDraw.Draw(card)
@@ -526,15 +529,22 @@ def _team(card: Image.Image, team: Team, images: dict, box, chips: bool, mode: s
     d = 5
     draw.polygon([(x0 + 18, cy - d), (x0 + 18 + d, cy), (x0 + 18, cy + d), (x0 + 18 - d, cy)], fill=HOLO)
     room = x1 - x0 - 48
+    corrosion = max((e.corrosion for e in team.enemies), default=0) if waves else 0
+    if corrosion:  # the node's Voracity level beside its name (only its adds may carry it: Pure Fiction)
+        _corrosion_tag(card, corrosion, x1 - 14, cy)
+        room -= 150
+        draw = ImageDraw.Draw(card)
     label, font = team.label.upper(), h._raj("Bold", 19)  # "NODE 1", "STARWARD", "KNIGHT II": the enemies say who
     h._spaced(draw, (x0 + 32, cy), base._fit_text(draw, label, font, room - 1.6 * len(label)), font, TEXT, 1.6)
     top = y0 + LABEL_H + 6
     if foes:
         _foes(card, team.enemies, images, x0 + 14, x1 - 14, top, foes)
         top += foes + 12
-    if waves:
-        level = next((e.level for e in team.enemies if e.level), 0)
-        _waves(card, team.waves, images, x0 + 14, x1 - 14, top, waves, level)
+    if waves:  # the waves in place of the boss panels; a node without them keeps its panel, as tall
+        if any(w.enemies for w in team.waves):
+            _waves(card, team, images, x0 + 14, x1 - 14, top, waves)
+        else:
+            _foes(card, team.enemies, images, x0 + 14, x1 - 14, top, waves)
         top += waves + 12
     members = team.members[:4]
     row = len(members) * TILE_W + max(0, len(members) - 1) * TILE_GAP
@@ -615,14 +625,23 @@ def _floors(card: Image.Image, floors: list[tuple[str, int, int, bool]], x0: flo
         x += w + gap
 
 
+def _row_h(foe: Enemy) -> int:
+    """An enemy's row: two lines, three when it has both Voracity HP and an HP change."""
+    return WAVE_LINE + (WAVE_MORE if foe.change is not None and foe.hp and _voracity(foe) else 0)
+
+
+def _rows_h(team: Team) -> int:
+    """The height of a node's wave rows, its padding left out."""
+    waves = [w for w in team.waves if w.enemies]
+    return sum(WAVE_HEAD + sum(map(_row_h, w.enemies)) for w in waves) + WAVE_GAP * max(0, len(waves) - 1)
+
+
 def _waves_h(record: Record) -> int:
-    """The wave rows' height on this record's nodes: as tall as the node with the most rows needs; 0 without any."""
-    def one(team: Team) -> int:
-        waves = [w for w in team.waves if w.enemies]
-        if not waves:
-            return 0
-        return 2 * WAVE_PAD + sum(WAVE_HEAD + WAVE_LINE * len(w.enemies) for w in waves) + WAVE_GAP * (len(waves) - 1)
-    return max((one(t) for t in record.teams), default=0)
+    """The wave screen's height on this record's nodes (it takes the boss panels' place): as tall as the node with
+    the most rows needs, and at least WAVES_MIN; 0 when no node has its waves."""
+    if not any(w.enemies for t in record.teams for w in t.waves):
+        return 0
+    return max(WAVES_MIN, 2 * WAVE_PAD + max(map(_rows_h, record.teams)))
 
 
 def _short(name: str) -> str:
@@ -671,7 +690,7 @@ def _wave_row(card: Image.Image, foe: Enemy, images: dict, elation, x0: float, x
     if foe.level and level and foe.level != level:
         tags.append((f"LV {foe.level}", DIM))
     vor = voracity_extra(foe.hp, foe.bars, foe.phases, foe.voracity, foe.corrosion)
-    two = bool(tags or vor)
+    two = bool(tags or vor or foe.change is not None)
     y1 = y + (14 if two else WAVE_LINE / 2)
     y2 = y + 32
     nf = h._raj("Bold", 15)
@@ -698,6 +717,17 @@ def _wave_row(card: Image.Image, foe: Enemy, images: dict, elation, x0: float, x
     for text, colour in tags:
         h._spaced(draw, (x, y2), text, small, colour, 1.4)
         x += label_w(text) + 10
+    if foe.change is not None and foe.hp:  # since it last came: beside the tags, or under its Voracity HP
+        cf, sf = h._raj("Bold", 13), h._raj("SemiBold", 12)
+        text, colour = _change(foe.change, cf)
+        cy, cx, limit = (y + 32 + WAVE_MORE, tx, x1) if vor else (y2, x, x1)
+        vs = _typeable(f"vs {foe.prev_season}", sf) if foe.prev_season else ""
+        cw2 = draw.textlength(text, font=cf)
+        if vs and cx + cw2 + 6 + draw.textlength(vs, font=sf) > limit:
+            vs = base._fit_text(draw, vs, sf, limit - cx - cw2 - 6) if limit - cx - cw2 - 6 > 60 else ""
+        draw.text((cx, cy), text, font=cf, fill=colour, anchor="lm")
+        if vs:
+            draw.text((cx + cw2 + 6, cy), vs, font=sf, fill=DIM, anchor="lm")
     if vor:  # [Elation's mark] +x  [struck mark] +y, from the right
         vf = h._raj("Bold", 13)
         rx = x1
@@ -712,17 +742,37 @@ def _wave_row(card: Image.Image, foe: Enemy, images: dict, elation, x0: float, x
             rx -= 12
 
 
-def _waves(card: Image.Image, waves: list[Wave], images: dict, x0: float, x1: float, y: float, wh: int,
-           level: int) -> None:
-    """A node's every wave on its own screen under its boss: "WAVE 1" over a row per kind of enemy (see _wave_row),
-    with "MORE KEEP COMING" on a Pure Fiction wave whose adds keep coming."""
-    waves = [w for w in waves if w.enemies]
-    if not waves:
-        return
-    _box(card, (x0, y, x1, y + wh), (2, 16, 26, 150), 70, 10)
+def _backdrop(card: Image.Image, pic: Image.Image, box, rows_top: float) -> None:
+    """The boss behind a node's wave rows: its whole figure as large as the screen holds it, faded to BOSS_FADE and
+    further down where the rows are, kept inside the screen's cut corners."""
+    x0, y0, x1, y1 = (round(v) for v in box)
+    w, hh = x1 - x0, y1 - y0
+    fig = _figure(pic, w - 12, hh - 8)
+    layer = Image.new("RGBA", (w, hh), (0, 0, 0, 0))
+    layer.alpha_composite(fig, (round((w - fig.width) / 2), max(0, round((hh - fig.height) / 2))))
+    edge = max(0.0, min(1.0, (rows_top - y0) / hh))
+    ramp = Image.linear_gradient("L").resize((1, hh)).point(
+        lambda v: round(255 * BOSS_FADE * (1 - 0.55 * max(0.0, min(1.0, (v / 255 - edge + 0.12) / 0.2)))))
+    shape = Image.new("L", (w * SS, hh * SS), 0)
+    ImageDraw.Draw(shape).polygon(h._cut((0, 0, w * SS - 1, hh * SS - 1), 10 * SS), fill=255)
+    alpha = ImageChops.multiply(layer.getchannel("A"), ImageChops.multiply(ramp.resize((w, hh)), shape.resize((w, hh), Image.LANCZOS)))
+    layer.putalpha(alpha)
+    card.alpha_composite(layer, (x0, y0))
+
+
+def _waves(card: Image.Image, team: Team, images: dict, x0: float, x1: float, y: float, wh: int) -> None:
+    """A node's every wave on one screen, its boss faded behind them (the first enemy of its last wave with a
+    picture): "WAVE 1" over a row per kind of enemy (see _wave_row), with "MORE KEEP COMING" on a Pure Fiction wave
+    whose adds keep coming. The rows sit at the screen's foot, the boss showing above them."""
+    waves = [w for w in team.waves if w.enemies]
+    _box(card, (x0, y, x1, y + wh), (2, 16, 26, 200), 90, 10)
+    top = y + wh - WAVE_PAD - _rows_h(team)
+    if pic := next((images[e.art] for e in team.enemies if e.art and e.art in images), None):
+        _backdrop(card, pic, (x0 + 1, y + 1, x1 - 1, y + wh - 1), top)
     elation = images.get(ELATION_ICON)
+    level = next((e.level for e in team.enemies if e.level), 0)
     ix0, ix1 = x0 + 12, x1 - 12
-    yy = y + WAVE_PAD
+    yy = top
     f, nf = h._raj("Bold", 12), h._raj("Bold", 10)
     for i, wave in enumerate(waves, 1):
         draw = ImageDraw.Draw(card)
@@ -740,17 +790,29 @@ def _waves(card: Image.Image, waves: list[Wave], images: dict, x0: float, x1: fl
         yy += WAVE_HEAD
         for foe in wave.enemies:
             _wave_row(card, foe, images, elation, ix0, ix1, yy, level)
-            yy += WAVE_LINE
+            yy += _row_h(foe)
         yy += WAVE_GAP
+
+
+def _corrosion_tag(card: Image.Image, level: int, right: float, cy: float) -> None:
+    """ "VORACITY LV 4" on a dark tag, its right edge at right."""
+    draw = ImageDraw.Draw(card)
+    f = h._raj("Bold", 12)
+    label = f"VORACITY LV {level}"
+    tw = sum(draw.textlength(ch, font=f) + 1.8 for ch in label) - 1.8
+    px = right - 8 - tw
+    draw.rounded_rectangle((px - 8, cy - 11, px + tw + 8, cy + 11), radius=4, fill=(14, 6, 12), outline=ROSE_DIM, width=1)
+    h._spaced(draw, (px, cy), label, f, ROSE, 1.8)
 
 
 def _section_h(record: Record) -> int:
     if record.empty or not record.teams:
         return HEAD + 50
     chips = any(t.chips for t in record.teams)
-    foes = _foes_h(record)
+    waves = _waves_h(record)
+    foes = 0 if waves else _foes_h(record)
     rows = rc._rows(record)
-    return HEAD + (FLOORS_H if record.floors else 0) + sum(_team_h(chips, foes, _waves_h(record)) + GAP + (STAGE_H if head else 0) for head, _ in rows) - GAP + INNER
+    return HEAD + (FLOORS_H if record.floors else 0) + sum(_team_h(chips, foes, waves) + GAP + (STAGE_H if head else 0) for head, _ in rows) - GAP + INNER
 
 
 def draw_records(uid: str, records: list[Record], images: dict[str, Image.Image], nickname: str | None = None) -> bytes:
@@ -797,7 +859,8 @@ def draw_records(uid: str, records: list[Record], images: dict[str, Image.Image]
             y += sh + GAP
             continue
         chips = any(t.chips for t in record.teams)
-        foes, waves = _foes_h(record), _waves_h(record)
+        waves = _waves_h(record)
+        foes = 0 if waves else _foes_h(record)
         th = _team_h(chips, foes, waves)
         by = y + HEAD
         col_w = (W - 2 * PAD - 2 * INNER - 2 * GAP) // 3

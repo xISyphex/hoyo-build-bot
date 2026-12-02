@@ -495,6 +495,9 @@ def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
         if shown := next((waves[k] for k in keys if waves.get(k)), None):
             team.waves = [Wave([made(e) for e in w.get("enemies") or () if isinstance(e, dict)], bool(w.get("endless")))
                           for w in shown if isinstance(w, dict)]
+            for foe in (f for w in team.waves for f in w.enemies):  # the boss's HP change, now shown in its row
+                if seen := next((e for e in team.enemies if e.change is not None and (e.name, e.hp) == (foe.name, foe.hp)), None):
+                    foe.change, foe.prev_season = seen.change, seen.prev_season
 
 
 def _da_team(c, label: str, place: str) -> Team:

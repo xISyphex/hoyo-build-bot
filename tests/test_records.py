@@ -630,6 +630,14 @@ class HsrEnemiesTest(unittest.TestCase):
                                                               rank="boss", icon="y.webp", count=2, summon=True)], True)])
         self.assertEqual(len(rec.teams[3].waves), 2)
         self.assertEqual(rec.teams[0].waves, [])
+        # the boss's HP change moves into its wave row; the wave screen takes the boss panels' place, at least WAVES_MIN
+        from bot.records_hsr import WAVES_MIN, _foes_h, _waves_h
+        boss = {"name": "Yabuli", "art": "a", "level": 95, "hp": 10, "change": 7.5, "prev_season": "Before"}
+        R.set_enemies(rec, {"K3": [boss], "_waves": {"K3": [wave]}})
+        self.assertEqual((rec.teams[2].waves[0].enemies[0].change, rec.teams[2].waves[0].enemies[0].prev_season), (7.5, "Before"))
+        self.assertEqual(_waves_h(rec), WAVES_MIN)
+        self.assertGreater(_foes_h(rec), 0)
+        self.assertEqual(_waves_h(R.hsr_aa(F.aa())), 0)  # no waves known: the boss panels as before
         self.assertEqual(rec.teams[1].enemies, R.hsr_aa(F.aa()).teams[1].enemies)  # HoYoLAB's boss stays
 
     def test_enemies_kept_with_their_waves(self):
