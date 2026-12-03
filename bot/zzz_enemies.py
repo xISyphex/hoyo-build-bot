@@ -21,11 +21,17 @@ come in, but not which comes in which, nor how many of each). Hakushin works the
 
 At level 70 the last factor is a whole percentage of the same 4.58663 in every room of both modes (180% to 1000% in
 Shiyu Defense's final battles, 85% in Deadly Assault's first season to 510% now), so the first two are taken as read
-and the room's value is used as is, rounded. A boss has one HP bar in both modes. Nothing else in the files scales
-it: each season file's "boss_adjust" is one table, the same in every season, that no zone or room refers to.
+and the room's value is used as is, rounded. A Shiyu Defense boss has one HP bar.
+
+A Deadly Assault boss has levels, one after another (29 for the regular bosses, 24 in Adversity Mode), and its HP is
+all of them together, as zzz.nanoka.cc's "1~24" column shows it. The season file's "boss_adjust" holds them, the same
+in every season: rows 1001 to 1029 for the regular bosses and 1301 to 1324 for Adversity Mode, each level's "hp" in
+10,000ths of the room's HP and its "points" (60,000 in all for both). Adversity Mode's last level is the room's HP
+(10,000): Integrated - Kusarikku's 38,858,029 a level, 613,956,869 in all (15.8 times), as the site has it. The other
+rows (2001 on) are for other modes.
 
 Deadly Assault scores the damage dealt, but its bosses' HP is real: beating one ends the fight early for a time bonus.
-It is fixed for the season (each boss at level 70, alone in its room).
+It is fixed for the season (each boss at monster level 70, alone in its room).
 
 A season's bosses never change, so each one's are kept in zzz_enemies.json once found.
 """
@@ -48,7 +54,8 @@ log = logging.getLogger(__name__)
 INDEXES = {"sd": "shiyu.json", "da": "boss.json"}  # each mode's season list
 PATHS = {"sd": "en/shiyu/{season}.json", "da": "en/boss/{season}.json"}
 REGULAR, ADVERSITY = 1001, 1002  # Deadly Assault's zone types
-CACHE_VERSION = 3  # 3: Shiyu Defense's enemy rows under "_waves", each monster's rank
+ADJUST = {REGULAR: "10", ADVERSITY: "13"}  # and their levels' rows in boss_adjust (1001 to 1029, 1301 to 1324)
+CACHE_VERSION = 4  # 4: a Deadly Assault boss's HP over all its levels; 3: Shiyu Defense's enemy rows
 
 # The day each ZZZ version went live (global), to tell which one a season ran in: Hakushin's season lists have only
 # dates. From the publisher's announcements as reported by Gematsu, RPGSite and others (1.0 to 1.3 from the same
@@ -140,6 +147,18 @@ def room_waves(room: dict, level, boss: dict | None = None) -> list[dict]:
     return [{"enemies": [boss] + rest, "waves": int(_num(room.get("waves_num")))}]
 
 
+def level_ratios(season: Any, kind: int) -> list[float]:
+    """A Deadly Assault boss's levels, each one's HP as a share of the room's (see the module's notes): the season
+    file's boss_adjust rows 1001 to 1029 for the regular bosses, 1301 to 1324 for Adversity Mode's, "hp" in 10,000ths.
+    Empty when the file has none."""
+    group = ADJUST.get(kind)
+    rows = (season or {}).get("boss_adjust") if isinstance(season, dict) else None
+    if not group or not isinstance(rows, dict):
+        return []
+    return [_num(rows[k].get("hp")) / 10000 for k in sorted(rows) if len(k) == 4 and k.startswith(group)
+            and isinstance(rows[k], dict)]
+
+
 def _zones(season: Any) -> list[tuple[str, dict, int]]:
     """Every zone of a season file as (zone id, zone, zone type); Shiyu Defense's have no type (0)."""
     if not isinstance(season, dict):
@@ -174,6 +193,10 @@ def season_bosses(mode: str, season: Any, waves: bool = True) -> dict[str, Any]:
             boss = room_boss(_first_room(zone), zone.get("monster_level"))
             if not boss:
                 continue
+            if boss["hp"] and (ratios := level_ratios(season, kind)):  # every level's HP together, cut as the site's
+                room = _first_room(zone)["monster_list"][str(boss["id"])]
+                boss["hp"] = int(sum(_num(room["stats"]["hp"]) * r for r in ratios))
+                boss["levels"] = len(ratios)
             prefix = "adversity-name" if kind == ADVERSITY else "name"
             out["adversity" if kind == ADVERSITY else str(int(_num(zone.get("stage_num"))))] = [boss]
             for name in (zone.get("name"), boss["name"]):

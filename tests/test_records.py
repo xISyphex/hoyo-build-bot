@@ -263,21 +263,33 @@ class ZzzEnemiesTest(unittest.TestCase):
                          ["Kusarikku", "Kusarikku", "Phaethon of the Scorched Horizon", "Integrated - Girtablullu"])  # Adversity: by place
         self.assertEqual((rec.teams[0].enemies[0].level, rec.teams[0].enemies[0].hp), (70, 26755094))
 
-    def test_deadly_assault_hp_is_the_rooms(self):
-        """Deadly Assault 690511 (2 Dec 2026), its bosses' HP as Hakushin's 3.4 data has it: each room's own value, the
-        base HP x the HP growth at level 70 (54.06) x a whole percentage of 4.58663 (Newborn Chain: 42,356 x 54.06 x
-        3.9 x 4.58663); the season file's boss_adjust table changes nothing."""
-        from bot.zzz_enemies import season_bosses
+    # boss_adjust's level rows as every 3.4 Deadly Assault season file has them: (first row, last row, hp, points)
+    LEVELS = [(1001, 1004, 1200, 1000), (1005, 1008, 1700, 1200), (1009, 1012, 2200, 1800), (1013, 1016, 2500, 2400),
+              (1017, 1020, 3000, 2600), (1021, 1023, 5000, 2600), (1024, 1029, 5000, 2700),
+              (1301, 1304, 3600, 750), (1305, 1308, 3600, 1000), (1309, 1310, 3600, 1500), (1311, 1314, 6000, 3500),
+              (1315, 1315, 8000, 3500), (1316, 1322, 10000, 3500), (1323, 1324, 10000, 4000),
+              (2001, 2001, 5000, 200), (2002, 2002, 16000, 200)]  # the last: another mode's
+
+    def test_deadly_assault_hp_over_all_levels(self):
+        """Deadly Assault 690511 (2 Dec 2026) from Hakushin's 3.4 data: each room's HP is one level's (Integrated -
+        Kusarikku's 38,858,029 is Adversity Mode's Lv.24, 10,000 in boss_adjust); the boss's HP is all its levels'
+        together, as zzz.nanoka.cc's "1~24" column has it: 613,956,869."""
+        from bot.zzz_enemies import ADVERSITY, REGULAR, level_ratios, season_bosses
         newborn = ("Newborn Chain", "31821", 40013, "Monster_Transgressor.png", 40958463.779999994)
         phaethon = ("Phaethon of the Scorched Horizon", "31431", 40005, "Monster_Mutant.png", 25786180.125)
         truvia = ("Etheric Other - Truvia", "31734", 40012, "Monster_HollowVenger.png", 30270529.44)
         kusarikku = ("Integrated - Kusarikku", "31714", 40018, "Monster_Larval_EX.png", 38858029.74)
         season = _assault([newborn, phaethon, truvia], kusarikku)
-        season["boss_adjust"] = {"1001": {"hp": 1200, "atk": -5000, "points": 1000}, "1324": {"hp": 10000, "atk": 2500, "points": 4000}}
+        season["boss_adjust"] = {str(k): {"hp": hp, "atk": 0, "points": pts}
+                                 for a, b, hp, pts in self.LEVELS for k in range(a, b + 1)}
+        self.assertEqual((len(level_ratios(season, REGULAR)), len(level_ratios(season, ADVERSITY))), (29, 24))
+        self.assertEqual(sum(r["points"] for k, r in season["boss_adjust"].items() if k.startswith("13")), 60000)
         found = season_bosses("da", season)
-        self.assertEqual([found[k][0]["hp"] for k in ("1", "2", "3", "adversity")], [40958464, 25786180, 30270529, 38858030])
+        self.assertEqual([found[k][0]["hp"] for k in ("1", "2", "3", "adversity")],
+                         [357976973, 225371214, 264564427, 613956869])
         self.assertNotIn("_waves", found)  # the boss alone in its room: its own screen, as before
-        self.assertAlmostEqual(found["1"][0]["hp"] / (42356 * 54.06 * 4.58663), 3.9, 3)  # 390%
+        del season["boss_adjust"]  # no levels in the file: the room's HP alone
+        self.assertEqual(season_bosses("da", season)["adversity"][0]["hp"], 38858030)
 
     def test_seasons_found_and_ordered(self):
         from bot.zzz_enemies import earlier_seasons, find_season
