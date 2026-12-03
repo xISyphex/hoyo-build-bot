@@ -205,10 +205,47 @@ class ZzzEnemiesTest(unittest.TestCase):
     def test_shiyu_defense_final_battles_by_their_boss(self):
         from bot.zzz_enemies import season_bosses
         found = season_bosses("sd", _shiyu(62061))
-        self.assertEqual(found.keys(), {"62061051", "62061052"})  # the final frontier's battles only
+        self.assertEqual(found.keys(), {"62061051", "62061052", "_waves"})  # the final frontier's battles only
+        art = "https://static.nanoka.cc/assets/zzz/Monster_Sentinel.webp"
         self.assertEqual(found["62061051"], [{"id": 31531, "monster": 30048, "name": "Airspace Sentinel", "level": 70,
-                                              "hp": 50615124, "art": "https://static.nanoka.cc/assets/zzz/Monster_Sentinel.webp"}])
+                                              "hp": 50615124, "art": art, "icon": art, "rank": "boss"}])
         self.assertEqual(found["62061052"][0]["name"], "Miasmic - Doppelganger - The Defector")
+        self.assertEqual(found["_waves"].keys(), {"62061051", "62061052"})
+        self.assertNotIn("_waves", season_bosses("sd", _shiyu(62061), waves=False))
+
+    # Shiyu Defense 62062's first final battle, as Hakushin's 3.4 data has it (en/shiyu/62062.json): its four kinds of
+    # monster with their HP in that room, over three waves
+    CONQUEROR_ROOM = {"monster_icon": ICONS + "IconMonster_HACMecha.png", "waves_num": 3, "monster_list": {
+        "31721": {"id": 30055, "name": "Conqueror", "image": CARDS[:-3] + "03/Monster_HACMecha.png",
+                  "stats": {"hp": 47050644.87}},
+        "31552": {"id": 20019, "name": "City Guardboo", "image": CARDS[:-3] + "02/Monster_BangbooBattleMecha.png",
+                  "stats": {"hp": 8657794.125}},
+        "31622": {"id": 10024, "name": "Airspace Patrolboo", "image": CARDS[:-3] + "01/Monster_BangbooPatrolMecha.png",
+                  "stats": {"hp": 1617253.875}},
+        "31612": {"id": 10035, "name": "Special Anti-Riotboo", "image": CARDS[:-3] + "01/Monster_Sapper.png",
+                  "stats": {"hp": 1617253.875}}}}
+
+    def test_shiyu_defense_battle_lists_every_enemy(self):
+        from bot.zzz_enemies import add_changes, season_bosses
+        season = {"id": 62062, "zone": {"62062051": {"name": "Room 1", "stage_num": 5, "monster_level": 70, "goal_type": 2,
+                                                     "layer_room": {"62062051": self.CONQUEROR_ROOM}}}}
+        found = season_bosses("sd", season)
+        rows = found["_waves"]["62062051"]
+        self.assertEqual(len(rows), 1)  # the data lists the room's monsters, not each wave's
+        self.assertEqual(rows[0]["waves"], 3)
+        self.assertEqual([(e["name"], e["hp"], e["rank"]) for e in rows[0]["enemies"]],
+                         [("Conqueror", 47050645, "boss"), ("City Guardboo", 8657794, "elite"),
+                          ("Airspace Patrolboo", 1617254, ""), ("Special Anti-Riotboo", 1617254, "")])
+        self.assertIs(rows[0]["enemies"][0], found["62062051"][0])  # the boss's one dict: its HP change shows in its row
+        add_changes("sd", found, [("62061", "2 Oct", {"final": [{"id": 31721, "hp": 35692903}]})])
+        self.assertAlmostEqual(rows[0]["enemies"][0]["change"], 31.82, 2)
+        rec = R.zzz_sd(F.sd())
+        rec.teams[0].key = "62062051"
+        R.set_enemies(rec, found)
+        wave = rec.teams[0].waves[0]
+        self.assertEqual((wave.waves, [e.rank for e in wave.enemies]), (3, ["boss", "elite", "", ""]))
+        self.assertEqual(round(wave.enemies[0].change, 1), 31.8)
+        self.assertEqual(rec.teams[1].waves, [])
 
     def test_deadly_assault_by_name_and_place(self):
         from bot.zzz_enemies import season_bosses
@@ -225,6 +262,22 @@ class ZzzEnemiesTest(unittest.TestCase):
         self.assertEqual([t.enemies[0].name for t in rec.teams],
                          ["Kusarikku", "Kusarikku", "Phaethon of the Scorched Horizon", "Integrated - Girtablullu"])  # Adversity: by place
         self.assertEqual((rec.teams[0].enemies[0].level, rec.teams[0].enemies[0].hp), (70, 26755094))
+
+    def test_deadly_assault_hp_is_the_rooms(self):
+        """Deadly Assault 690511 (2 Dec 2026), its bosses' HP as Hakushin's 3.4 data has it: each room's own value, the
+        base HP x the HP growth at level 70 (54.06) x a whole percentage of 4.58663 (Newborn Chain: 42,356 x 54.06 x
+        3.9 x 4.58663); the season file's boss_adjust table changes nothing."""
+        from bot.zzz_enemies import season_bosses
+        newborn = ("Newborn Chain", "31821", 40013, "Monster_Transgressor.png", 40958463.779999994)
+        phaethon = ("Phaethon of the Scorched Horizon", "31431", 40005, "Monster_Mutant.png", 25786180.125)
+        truvia = ("Etheric Other - Truvia", "31734", 40012, "Monster_HollowVenger.png", 30270529.44)
+        kusarikku = ("Integrated - Kusarikku", "31714", 40018, "Monster_Larval_EX.png", 38858029.74)
+        season = _assault([newborn, phaethon, truvia], kusarikku)
+        season["boss_adjust"] = {"1001": {"hp": 1200, "atk": -5000, "points": 1000}, "1324": {"hp": 10000, "atk": 2500, "points": 4000}}
+        found = season_bosses("da", season)
+        self.assertEqual([found[k][0]["hp"] for k in ("1", "2", "3", "adversity")], [40958464, 25786180, 30270529, 38858030])
+        self.assertNotIn("_waves", found)  # the boss alone in its room: its own screen, as before
+        self.assertAlmostEqual(found["1"][0]["hp"] / (42356 * 54.06 * 4.58663), 3.9, 3)  # 390%
 
     def test_seasons_found_and_ordered(self):
         from bot.zzz_enemies import earlier_seasons, find_season
@@ -319,6 +372,22 @@ class ZzzEnemiesTest(unittest.TestCase):
             img = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], {"boss.png": pic})))
             self.assertEqual(img.width, W)
             self.assertGreater(img.height, 800, rec.mode)
+
+    def test_draws_shiyu_enemy_rows(self):
+        from bot.zzz_enemies import season_bosses
+        pic = Image.new("RGBA", (484, 668), (200, 40, 40, 255))
+        season = {"id": 62062, "zone": {"62062051": {"name": "Room 1", "stage_num": 5, "monster_level": 70, "goal_type": 2,
+                                                     "layer_room": {"62062051": self.CONQUEROR_ROOM}}}}
+        found = season_bosses("sd", season)
+        found["62062051"][0].update(change=31.8, prev_season="2 Oct · v3.2")
+        rec = R.zzz_sd(F.sd())
+        rec.teams[0].key = "62062051"
+        R.set_enemies(rec, found)
+        images = {e.art: pic for e in rec.teams[0].waves[0].enemies}
+        plain = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [R.zzz_sd(F.sd())], images)))
+        img = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images)))
+        self.assertEqual(img.width, W)
+        self.assertGreaterEqual(img.height, plain.height)
 
     def test_hp_change_written_and_coloured(self):
         from bot import card, card_zzz

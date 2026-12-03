@@ -58,9 +58,11 @@ class Enemy:
 
 @dataclass
 class Wave:
-    """One wave of a Star Rail node, every kind of enemy in it once (see hsr_enemies.stage_waves)."""
+    """One wave of a Star Rail node, every kind of enemy in it once (see hsr_enemies.stage_waves); or a ZZZ Shiyu
+    Defense battle's every kind of enemy, over all its waves (see zzz_enemies.room_waves)."""
     enemies: list[Enemy] = field(default_factory=list)
     endless: bool = False  # Pure Fiction: more keep coming in
+    waves: int = 0  # ZZZ: how many waves these enemies come in (the data doesn't say which comes in which)
 
 
 @dataclass
@@ -80,7 +82,7 @@ class Team:
     # layer id; Deadly Assault: the boss's name, then its place
     key: str = ""
     enemies: list[Enemy] = field(default_factory=list)  # the node's enemies (ZZZ: the boss), shown over its team
-    waves: list[Wave] = field(default_factory=list)  # Star Rail: every wave with all its enemies, under them
+    waves: list[Wave] = field(default_factory=list)  # every wave with all its enemies (ZZZ: all its enemies), under them
 
 
 @dataclass
@@ -493,8 +495,8 @@ def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
         if enemies:
             team.enemies = [made(e) for e in enemies]
         if shown := next((waves[k] for k in keys if waves.get(k)), None):
-            team.waves = [Wave([made(e) for e in w.get("enemies") or () if isinstance(e, dict)], bool(w.get("endless")))
-                          for w in shown if isinstance(w, dict)]
+            team.waves = [Wave([made(e) for e in w.get("enemies") or () if isinstance(e, dict)], bool(w.get("endless")),
+                               int(w.get("waves") or 0)) for w in shown if isinstance(w, dict)]
             for foe in (f for w in team.waves for f in w.enemies):  # the boss's HP change, now shown in its row
                 if seen := next((e for e in team.enemies if e.change is not None and (e.name, e.hp) == (foe.name, foe.hp)), None):
                     foe.change, foe.prev_season = seen.change, seen.prev_season

@@ -12,18 +12,20 @@ A Shiyu Defense season's "zone" holds each frontier; the final one's three battl
 Deadly Assault season has two "modes": zone_type 1001, the three regular bosses (a zone each, "stage_num" 1 to 3),
 and 1002, Adversity Mode's one boss.
 
-Each room lists its monsters with their final stats for that room: Hakushin works the HP out as
+Each room lists each kind of monster once, with its final stats for that room ("waves_num" says how many waves they
+come in, but not which comes in which, nor how many of each). Hakushin works the HP out as
 
     the variant's base HP (en/monster/<id>.json, monster_info[variant].stats.hp)
     × its HP growth at the room's level (curves.hp.curve[level - 1] / 100)
     × the room's own HP multiplier (not in Hakushin's files)
 
-The last factor is a whole multiple of the same step in every season of both modes (×18 for Shiyu Defense's elites,
-×22 to ×100 for the bosses), so the first two are taken as read and the room's value is used as is, rounded. A boss
-has one HP bar in both modes.
+At level 70 the last factor is a whole percentage of the same 4.58663 in every room of both modes (180% to 1000% in
+Shiyu Defense's final battles, 85% in Deadly Assault's first season to 510% now), so the first two are taken as read
+and the room's value is used as is, rounded. A boss has one HP bar in both modes. Nothing else in the files scales
+it: each season file's "boss_adjust" is one table, the same in every season, that no zone or room refers to.
 
 Deadly Assault scores the damage dealt, but its bosses' HP is real: beating one ends the fight early for a time bonus.
-It is fixed for the season (each boss at level 70).
+It is fixed for the season (each boss at level 70, alone in its room).
 
 A season's bosses never change, so each one's are kept in zzz_enemies.json once found.
 """
@@ -46,7 +48,7 @@ log = logging.getLogger(__name__)
 INDEXES = {"sd": "shiyu.json", "da": "boss.json"}  # each mode's season list
 PATHS = {"sd": "en/shiyu/{season}.json", "da": "en/boss/{season}.json"}
 REGULAR, ADVERSITY = 1001, 1002  # Deadly Assault's zone types
-CACHE_VERSION = 2  # 2: the game version beside the day a boss last came
+CACHE_VERSION = 3  # 3: Shiyu Defense's enemy rows under "_waves", each monster's rank
 
 # The day each ZZZ version went live (global), to tell which one a season ran in: Hakushin's season lists have only
 # dates. From the publisher's announcements as reported by Gematsu, RPGSite and others (1.0 to 1.3 from the same
@@ -91,23 +93,51 @@ def name_key(name: str | None) -> str:
     return re.sub(r"[\W_]+", "", (name or "").casefold())
 
 
-def enemy(variant: str, monster: dict, level) -> dict:
-    """One boss as the card shows it: {"id" (the room's variant), "monster" (Hakushin's monster id), "name", "level",
-    "hp", "art"}."""
+def tier(image: str | None) -> int:
+    """How big a monster is, from its card picture's folder: BossCardLv01 (an add) to BossCardLv04 (0: not known)."""
+    m = re.search(r"BossCardLv0*(\d+)", image or "")
+    return int(m.group(1)) if m else 0
+
+
+def enemy(variant: str, monster: dict, level, rank: str = "") -> dict:
+    """One monster as the card shows it: {"id" (the room's variant), "monster" (Hakushin's monster id), "name", "level",
+    "hp", "art" (its card picture, also its portrait in the enemy rows), "rank"}. rank: "boss" for the room's boss,
+    else "elite" for a bigger monster (BossCardLv02 and up) and "" for an add."""
     hp = _num((monster.get("stats") or {}).get("hp"))
+    art = art_url(monster.get("image"))
     return {"id": int(_num(variant)), "monster": int(_num(monster.get("id"))), "name": clean(monster.get("name")),
-            "level": int(_num(level)), "hp": int(hp + 0.5) if hp > 0 else None, "art": art_url(monster.get("image"))}
+            "level": int(_num(level)), "hp": int(hp + 0.5) if hp > 0 else None, "art": art, "icon": art,
+            "rank": rank or ("elite" if tier(monster.get("image")) >= 2 else "")}
 
 
-def room_boss(room: dict, level) -> dict | None:
-    """The room's boss: the monster its icon names, else the one with the most HP."""
+def _boss_key(room: dict) -> str | None:
+    """The room's boss's variant: the monster its icon names, else the one with the most HP."""
     monsters = [(k, m) for k, m in (room.get("monster_list") or {}).items() if isinstance(m, dict)]
     if not monsters:
         return None
     icon = _stem(room.get("monster_icon")).casefold()
     named = [(k, m) for k, m in monsters if icon and _stem(m.get("image")).casefold() == icon]
-    key, monster = (named or sorted(monsters, key=lambda km: -_num((km[1].get("stats") or {}).get("hp"))))[0]
-    return enemy(key, monster, level)
+    return (named or sorted(monsters, key=lambda km: -_num((km[1].get("stats") or {}).get("hp"))))[0][0]
+
+
+def room_boss(room: dict, level) -> dict | None:
+    """The room's boss (see _boss_key)."""
+    key = _boss_key(room)
+    return enemy(key, room["monster_list"][key], level, "boss") if key else None
+
+
+def room_waves(room: dict, level, boss: dict | None = None) -> list[dict]:
+    """A room's enemies for the card's enemy rows, as one group: [{"enemies": [...], "waves": the room's wave
+    count}]. Hakushin's room lists each kind of monster once with its HP for that room, but neither which wave it
+    comes in nor how many of it come, so they're shown together: the boss first (boss: its dict, shared so that its
+    HP change shows in its row too), then the elites, then the adds, each by HP."""
+    key = _boss_key(room)
+    if not key:
+        return []
+    boss = boss or enemy(key, room["monster_list"][key], level, "boss")
+    rest = [enemy(k, m, level) for k, m in room["monster_list"].items() if k != key and isinstance(m, dict)]
+    rest.sort(key=lambda e: (e["rank"] != "elite", -(e["hp"] or 0)))
+    return [{"enemies": [boss] + rest, "waves": int(_num(room.get("waves_num")))}]
 
 
 def _zones(season: Any) -> list[tuple[str, dict, int]]:
@@ -124,19 +154,22 @@ def _first_room(zone: dict) -> dict:
     return next((r for r in (zone.get("layer_room") or {}).values() if isinstance(r, dict)), {})
 
 
-def season_bosses(mode: str, season: Any) -> dict[str, list[dict]]:
+def season_bosses(mode: str, season: Any, waves: bool = True) -> dict[str, Any]:
     """Battle -> its boss for one season, under every key a record can name it by:
 
-    Shiyu Defense: each final-frontier battle's layer id (62061051).
+    Shiyu Defense: each final-frontier battle's layer id (62061051), and under "_waves" each one's enemies (see
+    room_waves; waves=False leaves them out).
     Deadly Assault: each regular boss's place ("1" to "3") and "adversity", and each one's name (the zone's and the
-    monster's) as "name:<name_key>" ("adversity-name:..." for Adversity Mode's)."""
-    out: dict[str, list[dict]] = {}
+    monster's) as "name:<name_key>" ("adversity-name:..." for Adversity Mode's). Its rooms hold the boss alone."""
+    out: dict[str, Any] = {}
     for zone_id, zone, kind in _zones(season):
         if mode == "sd":
             if int(_num(zone.get("goal_type"))) != 2 or not zone.get("layer_room"):
                 continue
             if boss := room_boss(_first_room(zone), zone.get("monster_level")):
                 out[zone_id] = [boss]
+                if waves and (rows := room_waves(_first_room(zone), zone.get("monster_level"), boss)):
+                    out.setdefault("_waves", {})[zone_id] = rows
         elif mode == "da" and kind in (REGULAR, ADVERSITY):
             boss = room_boss(_first_room(zone), zone.get("monster_level"))
             if not boss:
@@ -157,6 +190,8 @@ def season_bosses(mode: str, season: Any) -> dict[str, list[dict]]:
 
 
 def node_slot(mode: str, key: str) -> str:
+    if key.startswith("_"):  # "_waves": the enemy rows, not a battle
+        return ""
     if mode == "sd":
         return "final"
     if mode == "da":
@@ -167,7 +202,7 @@ def node_slot(mode: str, key: str) -> str:
 def season_slots(mode: str, season: Any) -> dict[str, list[dict]]:
     """Slot -> the bosses of one season (see node_slot)."""
     out: dict[str, list[dict]] = {}
-    for key, bosses in season_bosses(mode, season).items():
+    for key, bosses in season_bosses(mode, season, waves=False).items():
         if slot := node_slot(mode, key):
             out.setdefault(slot, []).extend(bosses)
     return out
@@ -336,8 +371,9 @@ class ZzzEnemies:
             if all("change" in e for e in wanted):
                 return
 
-    async def enemies(self, session, mode: str, season_id="", starts: str = "") -> dict[str, list[dict]]:
-        """Battle -> its boss for this season (see season_bosses; empty when Hakushin doesn't know it). starts: the
+    async def enemies(self, session, mode: str, season_id="", starts: str = "") -> dict[str, Any]:
+        """Battle -> its boss for this season, and Shiyu Defense's enemy rows under "_waves" (see season_bosses; empty
+        when Hakushin doesn't know it). starts: the
         day the season started ('2026-11-20'), to find a season by when HoYoLAB's id isn't Hakushin's."""
         if mode not in PATHS or not (season_id or starts):
             return {}
@@ -349,7 +385,9 @@ class ZzzEnemies:
                 log.info("No %s bosses for %s: %s", mode, key, exc)
                 found = {}
             looked_back = found.pop("_history", None) is not None
-            if found and looked_back and all(e.get("hp") for es in found.values() for e in es):
+            shown = [e for k, es in found.items() if k != "_waves" for e in es]
+            shown += [e for ws in (found.get("_waves") or {}).values() for w in ws for e in w.get("enemies") or ()]
+            if found and looked_back and all(e.get("hp") for e in shown):
                 self.known[key] = found
                 self._save(self.path, "found", self.known)
             else:  # nothing, an HP missing or no full history: ask again in an hour

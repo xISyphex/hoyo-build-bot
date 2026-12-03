@@ -1253,7 +1253,8 @@ class CardMaker:
         art = list({t.art for r in records for t in r.teams if t.art}  # boss pictures, kept larger
                    | {e.art for r in records for t in r.teams for e in t.enemies if e.art})  # Star Rail's enemies, whole
         waved = [e for r in records for t in r.teams for w in getattr(t, "waves", ()) for e in w.enemies]
-        urls += list({e.icon for e in waved if e.icon} - set(urls))  # Star Rail's wave rows: small portraits
+        # the wave rows' small portraits (ZZZ's are the card pictures: a boss's comes once, with the art)
+        urls += list({e.icon for e in waved if e.icon} - set(urls) - set(art))
         if any(e.voracity for r in records for t in r.teams for e in t.enemies + waved):  # Voracity's Elation line
             from .hsr_enemies import ELATION_ICON
             urls.append(ELATION_ICON)
