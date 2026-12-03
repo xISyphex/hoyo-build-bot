@@ -33,11 +33,12 @@ def install_link(app_id: int) -> str:
 
 
 def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welcome: bool = True,
-                  owner: bool = False, page: int = 0) -> tuple[list[discord.Embed], list[discord.File], discord.ui.View]:
+                  owner: bool = False, page: int = 0, web_on: bool = False
+                  ) -> tuple[list[discord.Embed], list[discord.File], discord.ui.View]:
     """One page of the guide book, with a button to flip to the other page.
     Page 1 is Fairy with her guide book and the first rules; page 2 is the other rules and Fairy's goodbye picture
     with the artist credits underneath. The picture file is new each call, since Discord uses it up when it's sent.
-    A missing picture is left out."""
+    A missing picture is left out. web_on: the optimizer website is running, so /hsr-optimize opens it."""
     name = OPENING if page == 0 else CLOSING
     files = [discord.File(ART / name, filename=name)] if (ART / name).exists() else []
     have = {f.filename for f in files}
@@ -90,6 +91,21 @@ def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welco
         " `/hoyolab link` registers your linked UIDs for you. With accounts on several servers, add `server`"
         " to pick one; without it I use your first."
         f"\nExample: `/hsr-claim uid:{EXAMPLE_UID}`, then `/hsr character:Acheron`",
+    )
+    section(
+        0,
+        "Find the best relics",
+        (
+            "`/hsr-optimize` opens my relic optimizer website with a private link, good for 2 hours."
+            " Pick any character, their level, traces, eidolons and light cone, a team of three and the sets you want;"
+            " I try every combination of your relics and show the most damage."
+            " The showcase and HoYoLAB only show worn relics: **Import relics** on the page takes your whole inventory"
+            " from the Fribbels optimizer's relic scanner file."
+            if web_on else
+            "`/hsr-optimize` finds a character's best relics of two sets among the ones your characters wear."
+            " Leave the sets empty for the ones the game recommends."
+        )
+        + "\nExample: `/hsr-optimize character:Acheron`",
     )
     section(
         1,
@@ -190,7 +206,7 @@ class PageButton(discord.ui.DynamicItem[discord.ui.Button], template=r"guide:(?P
         bot = interaction.client
         embeds, files, view = guide_message(
             bot.user.name if bot.user else "the bot", bot.lookups.per_hour, bot.application_id, self.welcome,
-            bot.access.is_owner(interaction.user.id), self.page,
+            bot.access.is_owner(interaction.user.id), self.page, web_on=getattr(bot, "web", None) is not None,
         )
         await interaction.response.edit_message(embeds=embeds, attachments=files, view=view)
 
@@ -225,5 +241,6 @@ class OpenGuideButton(discord.ui.DynamicItem[discord.ui.Button], template=r"guid
         bot = interaction.client
         embeds, files, view = guide_message(
             bot.user.name if bot.user else "the bot", bot.lookups.per_hour, bot.application_id,
+            web_on=getattr(bot, "web", None) is not None,
         )
         await interaction.response.send_message(embeds=embeds, files=files, view=view, ephemeral=True)
