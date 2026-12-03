@@ -104,7 +104,8 @@ picture. `modes` picks which ones and in what order (empty means all):
 `/hsr-records` and `/zzz-records`: `/hsr-moc` (Memory of Chaos), `/hsr-pf`
 (Pure Fiction), `/hsr-apoc` (Apocalyptic Shadow), `/hsr-aa` (Anomaly
 Arbitration), `/zzz-sd` (Shiyu Defense) and `/zzz-da` (Deadly Assault). Each
-node or battle shows its enemies (ZZZ: its boss) whole with their level and HP,
+node or battle shows its enemies with their level and HP (Shiyu Defense: every
+kind of enemy in the battle in a row, over its boss; Deadly Assault: its boss),
 from Hakushin's game data (see `bot/hsr_enemies.py` and `bot/zzz_enemies.py`),
 how much that HP changed since the enemy last came in the same mode, and the
 team under them. Each mode shows its score or stars and cycles (ZZZ also the
