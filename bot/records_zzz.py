@@ -17,7 +17,7 @@ from . import card as base
 from . import card_zzz as z
 from . import record_icons
 from . import records_card as rc
-from .records import Enemy, Member, Record, Team, copies_label
+from .records import Enemy, Member, Record, Team
 
 W = rc.W  # as wide as the other games' records
 BADGES = Path(__file__).parent / "record_badges"  # each mode's emblem, from the game (zzz-<mode>.png)
@@ -176,34 +176,58 @@ def _rating(card: Image.Image, letter: str, cx: float, cy: float, r: float, holo
     z.dome_lamp(card, letter, cx, cy, r, holo)
 
 
-BUTTON_FACE = {5: (z.AMBER, (14, 10, 22)), 4: ((168, 112, 236), (250, 246, 255))}  # S gold, A purple: face, text
+BUTTON_FACE = {5: (z.AMBER, (14, 10, 22)), 4: ((168, 112, 236), (250, 246, 255)),  # S gold, A purple, B blue:
+               3: ((84, 150, 236), (250, 246, 255))}  # face, text
+BUTTON_GREY = ((70, 66, 86), (200, 196, 220))  # the rank not known
+BUTTON_FONT = 12
 
 
-def _button(card: Image.Image, box, text: str, rarity: int) -> None:
-    """A small TV push button: gold for an S-rank agent, purple for an A-rank one (whatever their Mindscape), grey
-    when the rank isn't known."""
+def _button(card: Image.Image, box, parts: list[tuple[str, int | None]]) -> None:
+    """A small TV push button split into halves, each coloured by its own rank whatever the number on it: the
+    Mindscape ("M2") by the agent's, the W-Engine's ("W1") by the W-Engine's (gold S, purple A, blue B; grey when
+    it isn't known), a dark seam between them."""
     k = z.SS
     x0, y0, x1, y1 = box
     w, h = x1 - x0, y1 - y0
-    face, ink = BUTTON_FACE.get(rarity, ((70, 66, 86), (200, 196, 220)))
+    font = z._rubik(BUTTON_FONT * k, 800, True)
     layer = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
     grad = Image.linear_gradient("L").resize((w * k, h * k))
-    top, bottom = base._mix(face, (255, 255, 255), 0.3), base._mix(face, (0, 0, 0), 0.35)
-    fill = Image.composite(Image.new("RGBA", grad.size, bottom + (255,)), Image.new("RGBA", grad.size, top + (255,)), grad)
+    widths = [ImageDraw.Draw(layer).textlength(t, font=font) + 7 * k for t, _ in parts]
+    scale = w * k / sum(widths)
+    edges, x = [], 0.0
+    for wd in widths:
+        edges.append((round(x), round(x + wd * scale)))
+        x += wd * scale
+    for (a, b), (_, rarity) in zip(edges, parts):
+        face, _ = BUTTON_FACE.get(rarity or 0, BUTTON_GREY)
+        top, bottom = base._mix(face, (255, 255, 255), 0.3), base._mix(face, (0, 0, 0), 0.35)
+        fill = Image.composite(Image.new("RGBA", grad.size, bottom + (255,)), Image.new("RGBA", grad.size, top + (255,)), grad)
+        layer.paste(fill.crop((a, 0, b, h * k)), (a, 0))
     mask = Image.new("L", grad.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * k - 1, h * k - 1), 4 * k, fill=255)
-    layer.paste(fill, (0, 0), mask)
+    layer.putalpha(mask)
     d = ImageDraw.Draw(layer)
+    for a, _ in edges[1:]:  # the seam
+        d.line((a, 0, a, h * k), fill=(10, 8, 16, 255), width=k)
     d.rounded_rectangle((0, 0, w * k - 1, h * k - 1), 4 * k, outline=(10, 8, 16, 255), width=k)
-    d.text((w * k / 2, h * k / 2 + k / 2), text, font=z._rubik(12 * k, 800, True),
-           fill=ink + (255,), anchor="mm")
+    for (a, b), (text, rarity) in zip(edges, parts):
+        _, ink = BUTTON_FACE.get(rarity or 0, BUTTON_GREY)
+        d.text(((a + b) / 2, h * k / 2 + k / 2), text, font=font, fill=ink + (255,), anchor="mm")
     card.alpha_composite(layer.resize((w, h), Image.LANCZOS), (x0, y0))
+
+
+def _button_parts(member: Member) -> list[tuple[str, int | None]]:
+    """The button's halves: ("M2", the agent's rank), then ("W1", the W-Engine's) when its copies are known."""
+    parts = [(f"M{member.copies}", member.rarity)] if member.copies is not None else []
+    if member.weapon_copies is not None:
+        parts.append((f"W{member.weapon_copies}", member.weapon_rarity))
+    return parts
 
 
 def _monitor(card: Image.Image, member: Member, icon: Image.Image | None, x: int, y: int, w: int, h: int,
              button: bool = True) -> None:
     """An agent on a little CRT: the picture on glass tinted by rarity (gold S, purple A), scanlines, the level
-    printed under it and the Mindscape on a push button (gold S, purple A)."""
+    printed under it and the Mindscape and W-Engine on a push button split in two, each half by its own rank."""
     sx0, sy0, sx1, sy1 = z._bezel(card, (x, y, x + w, y + h), 9, 4, (10, 10, 18))
     gw, gh = sx1 - sx0, sy1 - sy0
     top, bottom = RARITY_GLASS.get(member.rarity, ((70, 66, 86), (20, 18, 28)))
@@ -223,10 +247,10 @@ def _monitor(card: Image.Image, member: Member, icon: Image.Image | None, x: int
     if member.level:
         draw.text((sx0 + 6, sy1 - 9), "LV", font=z.FONTS.silk, fill=(196, 192, 214), anchor="ls")
         draw.text((sx0 + 23, sy1 - 8), str(member.level), font=z._rubik(14, 700), fill=base.TEXT, anchor="ls")
-    label = copies_label("zzz", member) if button else ""
-    if label:
-        bw = round(draw.textlength(label, font=z._rubik(12, 800, True))) + 14
-        _button(card, (sx0 + 4, sy0 + 4, sx0 + 4 + bw, sy0 + 22), label, member.rarity)
+    parts = _button_parts(member) if button else []
+    if parts:
+        bw = round(sum(draw.textlength(t, font=z._rubik(BUTTON_FONT, 800, True)) + 7 for t, _ in parts)) + 2
+        _button(card, (sx0 + 4, sy0 + 4, sx0 + 4 + bw, sy0 + 22), parts)
 
 
 def _percent(value: str) -> float:

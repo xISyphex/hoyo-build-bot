@@ -401,6 +401,13 @@ class ZzzEnemiesTest(unittest.TestCase):
         self.assertEqual(img.width, W)
         self.assertGreaterEqual(img.height, plain.height)
 
+    def test_mindscape_button_halves_by_rank(self):
+        from bot.records_zzz import _button_parts
+        m = R.Member("1191", None, level=60, rarity=5, copies=0, weapon_copies=2, weapon_rarity=4)  # an S-rank agent at M0 with an A-rank W-Engine
+        self.assertEqual(_button_parts(m), [("M0", 5), ("W2", 4)])
+        m.weapon_copies = m.weapon_rarity = None  # no W-Engine known: the agent's half alone
+        self.assertEqual(_button_parts(m), [("M0", 5)])
+
     def test_hp_change_written_and_coloured(self):
         from bot import card, card_zzz
         from bot.records_zzz import DOWN, SAME, UP, _change
