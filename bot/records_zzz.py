@@ -176,12 +176,16 @@ def _rating(card: Image.Image, letter: str, cx: float, cy: float, r: float, holo
     z.dome_lamp(card, letter, cx, cy, r, holo)
 
 
-def _button(card: Image.Image, box, text: str, lit: bool) -> None:
-    """A small TV push button: amber when the agent has copies beyond the first, grey otherwise."""
+BUTTON_FACE = {5: (z.AMBER, (14, 10, 22)), 4: ((168, 112, 236), (250, 246, 255))}  # S gold, A purple: face, text
+
+
+def _button(card: Image.Image, box, text: str, rarity: int) -> None:
+    """A small TV push button: gold for an S-rank agent, purple for an A-rank one (whatever their Mindscape), grey
+    when the rank isn't known."""
     k = z.SS
     x0, y0, x1, y1 = box
     w, h = x1 - x0, y1 - y0
-    face = z.AMBER if lit else (70, 66, 86)
+    face, ink = BUTTON_FACE.get(rarity, ((70, 66, 86), (200, 196, 220)))
     layer = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
     grad = Image.linear_gradient("L").resize((w * k, h * k))
     top, bottom = base._mix(face, (255, 255, 255), 0.3), base._mix(face, (0, 0, 0), 0.35)
@@ -192,14 +196,14 @@ def _button(card: Image.Image, box, text: str, lit: bool) -> None:
     d = ImageDraw.Draw(layer)
     d.rounded_rectangle((0, 0, w * k - 1, h * k - 1), 4 * k, outline=(10, 8, 16, 255), width=k)
     d.text((w * k / 2, h * k / 2 + k / 2), text, font=z._rubik(12 * k, 800, True),
-           fill=(14, 10, 22, 255) if lit else (200, 196, 220, 255), anchor="mm")
+           fill=ink + (255,), anchor="mm")
     card.alpha_composite(layer.resize((w, h), Image.LANCZOS), (x0, y0))
 
 
 def _monitor(card: Image.Image, member: Member, icon: Image.Image | None, x: int, y: int, w: int, h: int,
              button: bool = True) -> None:
     """An agent on a little CRT: the picture on glass tinted by rarity (gold S, purple A), scanlines, the level
-    printed under it and the Mindscape on a push button."""
+    printed under it and the Mindscape on a push button (gold S, purple A)."""
     sx0, sy0, sx1, sy1 = z._bezel(card, (x, y, x + w, y + h), 9, 4, (10, 10, 18))
     gw, gh = sx1 - sx0, sy1 - sy0
     top, bottom = RARITY_GLASS.get(member.rarity, ((70, 66, 86), (20, 18, 28)))
@@ -222,7 +226,7 @@ def _monitor(card: Image.Image, member: Member, icon: Image.Image | None, x: int
     label = copies_label("zzz", member) if button else ""
     if label:
         bw = round(draw.textlength(label, font=z._rubik(12, 800, True))) + 14
-        _button(card, (sx0 + 4, sy0 + 4, sx0 + 4 + bw, sy0 + 22), label, bool(member.copies))
+        _button(card, (sx0 + 4, sy0 + 4, sx0 + 4 + bw, sy0 + 22), label, member.rarity)
 
 
 def _percent(value: str) -> float:
