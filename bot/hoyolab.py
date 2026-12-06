@@ -398,6 +398,10 @@ class HoyolabClient:
             return self._clients[cookies], True
         return self.client, False
 
+    def linked(self, game: str, uid: str) -> bool:
+        """Whether this UID's owner linked it (/hoyolab link), so HoYoLAB reads it with their own login."""
+        return self._client_for(game, uid)[1]
+
     def available(self, game: str, uid: str) -> bool:
         """Whether HoYoLAB can be asked about this UID at all."""
         return self._client_for(game, uid)[0] is not None

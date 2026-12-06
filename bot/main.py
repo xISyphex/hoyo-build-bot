@@ -27,6 +27,7 @@ from .card import CardMaker, server_name
 from .embeds import build_embed
 from .effective import EffectiveStats
 from .enka import ERRORS, EnkaClient, EnkaError
+from .games import is_unnamed
 from .guide import ART, OpenGuideButton, PageButton, guide_message, open_guide_view
 from .hoyolab import HoyolabClient, HoyolabError
 from .hoyolab_links import LinkStore, cookie_string, games_of, load_key
@@ -351,32 +352,33 @@ def make_command(game: str) -> app_commands.Command:
                 )
                 return
         await interaction.response.defer(thinking=True)
-        profile, problem = None, None
+        profile, problem, hoyolab_problem = None, None, None
         hoyolab = bot.hoyolab.available(game, uid)
-        try:
-            profile = await bot.enka.fetch(game, uid)
-        except EnkaError as exc:
-            # A UID that doesn't exist stays an error; with Enka down, HoYoLAB can still help.
-            if not hoyolab or str(exc) in (ERRORS[400], ERRORS[404]):
-                await interaction.followup.send(str(exc))
-                return
-            problem = str(exc)
-        except Exception:
-            log.exception("Failed to load %s profile %s", game, uid)
-            if not hoyolab:
-                await interaction.followup.send("Something went wrong reading that profile. Try again later.")
-                return
-            problem = "Something went wrong reading that profile on Enka.Network."
+        # The player linked this UID with /hoyolab link: their own HoYoLAB data comes first (read alongside Enka),
+        # and the showcase is the fallback. Anyone else's UID reads the showcase first, as before.
+        linked = bot.hoyolab.linked(game, uid)
+        first = asyncio.ensure_future(bot.hoyolab.fetch(game, uid)) if linked else None
+        profile, saved_note, problem = await showcase(bot, game, uid)
+        # A UID that doesn't exist stays an error; with Enka down (and no recent showcase), HoYoLAB can still help.
+        if problem and not linked and (not hoyolab or problem in (ERRORS[400], ERRORS[404])):
+            await interaction.followup.send("Something went wrong reading that profile. Try again later."
+                                            if problem == ENKA_FAILED else problem)
+            return
         if profile is None:
             profile = PlayerProfile(game, uid, f"UID {uid}", 0, [], 60, PROFILE_URLS[game].format(uid=uid))
-        if hoyolab and (known := bot.hoyolab.cached(game, uid)):
+        if first is not None:
+            try:
+                profile = hoyolab_first(profile, await first)
+            except HoyolabError as exc:
+                hoyolab_problem = str(exc)
+        elif hoyolab and (known := bot.hoyolab.cached(game, uid)):
             profile = with_hoyolab(profile, known)
 
-        match, hoyolab_problem = pick(bot, game, profile, character), None
+        match = pick(bot, game, profile, character)
         beta = None
         if not match:  # a character from the next version's beta: shown bare, or in gear_from's gear
             beta = bot.unreleased.build(bot.assets, game, matching.find(character, bot.assets.character_names(game)) or "")
-        if not match and not beta and hoyolab and bot.hoyolab.cached(game, uid) is None:
+        if not match and not beta and hoyolab and first is None and bot.hoyolab.cached(game, uid) is None:
             # Not on the showcase: HoYoLAB has every character, if the player's Battle Chronicle is public.
             try:
                 profile = with_hoyolab(profile, await bot.hoyolab.fetch(game, uid))
@@ -411,7 +413,7 @@ def make_command(game: str) -> app_commands.Command:
         donor = None
         if gear_from:
             donor_name = pick(bot, game, profile, gear_from)
-            if not donor_name and hoyolab and bot.hoyolab.cached(game, uid) is None:
+            if not donor_name and hoyolab and first is None and bot.hoyolab.cached(game, uid) is None:
                 # Not on the showcase: HoYoLAB has every character of a linked account.
                 try:
                     profile = with_hoyolab(profile, await bot.hoyolab.fetch(game, uid))
@@ -423,7 +425,13 @@ def make_command(game: str) -> app_commands.Command:
             if problem:
                 await interaction.followup.send(problem + (f"\n{hoyolab_problem}" if hoyolab_problem and donor is None else ""))
                 return
-        await interaction.followup.send(**await render(bot, profile, build, donor))
+        reply = await render(bot, profile, build, donor)
+        if linked and hoyolab_problem and build.source != "hoyolab":  # e.g. the link expired: say why it's the showcase
+            reply["content"] = "\n".join(filter(None, [reply.get("content"), f"-# {hoyolab_problem} Showing the "
+                                                        "in-game showcase instead."]))
+        if saved_note and build.source == "enka":
+            reply["content"] = "\n".join(filter(None, [reply.get("content"), saved_note]))
+        await interaction.followup.send(**reply)
 
     @command.autocomplete("character")
     @command.autocomplete("gear_from")
@@ -974,6 +982,55 @@ def make_stats_command(game: str) -> app_commands.Command:
     return command
 
 
+ENKA_FAILED = "Something went wrong reading that profile on Enka.Network."
+
+
+async def showcase(bot: HoyoBot, game: str, uid: str) -> tuple[PlayerProfile | None, str | None, str | None]:
+    """The player's Enka.Network showcase, a note for the reply when it isn't a fresh one, and the error when there
+    is no showcase at all.
+
+    When Enka can't be read just now (timeouts, rate limits, maintenance, a response that can't be read), the
+    showcase it gave for this UID in the last few hours is used, so the player's showcase characters still show:
+    HoYoLAB read with the bot's own login may only add characters, and for other players it often has none or only
+    some of them. A showcase with a character the game data doesn't know yet (a new release) makes the game data
+    download again, so that character can be looked up by name at once."""
+    saved = None
+    try:
+        profile = await bot.enka.fetch(game, uid)
+    except EnkaError as exc:
+        if str(exc) in (ERRORS[400], ERRORS[404]) or (saved := bot.enka.last_known(game, uid)) is None:
+            return None, None, str(exc)
+        log.warning("Enka.Network failed for %s %s (%s); using its showcase from %ds ago", game, uid, exc, saved[1])
+        profile = saved[0]
+    except Exception:
+        log.exception("Failed to load %s profile %s", game, uid)
+        if (saved := bot.enka.last_known(game, uid)) is None:
+            return None, None, ENKA_FAILED
+        profile = saved[0]
+    if await learn_new_characters(bot, game, profile):
+        profile = (bot.enka.last_known(game, uid) or (profile,))[0]
+    note = None
+    if saved is not None:
+        note = f"-# Enka.Network didn't answer just now, so this is their showcase from <t:{int(time.time() - saved[1])}:R>."
+    return profile, note, None
+
+
+async def learn_new_characters(bot: HoyoBot, game: str, profile: PlayerProfile) -> bool:
+    """Downloads the game data again when the showcase has a character it doesn't know yet (a new release, before the
+    twice-daily refresh), at most once an hour (shared with the banner check). True when it did."""
+    unknown = [c.character_id for c in profile.characters if is_unnamed(c.name)]
+    if not unknown or time.monotonic() - bot._banner_refresh <= 3600:
+        return False
+    bot._banner_refresh = time.monotonic()
+    log.info("New characters on a %s showcase, reading the game data again: %s", game, unknown)
+    try:
+        await bot.assets.refresh(bot.session)
+    except Exception:
+        log.exception("Could not read the game data again")
+        return False
+    return True
+
+
 def pick(bot: HoyoBot, game: str, profile: PlayerProfile, query: str) -> str | None:
     """The character the caller means, if it's in this profile.
 
@@ -1002,6 +1059,33 @@ def borrow_problem(game: str, profile: PlayerProfile, build: CharacterBuild, don
         return (f"**{' and '.join(missing)}** {'is' if len(missing) == 1 else 'are'} {why}. "
                 f"These characters can: {', '.join(showcase[:40]) or 'none'}.")
     return None
+
+
+def hoyolab_first(profile: PlayerProfile, builds: list[CharacterBuild]) -> PlayerProfile:
+    """The profile of a linked UID: each showcase character swapped for HoYoLAB's build of them (read with the
+    player's own login, so it is their account's own data), in the showcase's order, then the characters only HoYoLAB
+    has. Showcase characters HoYoLAB lacks stay. A swapped build keeps the showcase entry when it has none of its own,
+    so gear_from still works (Genshin needs it)."""
+    by_key = {}
+    for b in builds:
+        by_key.setdefault(b.character_id, b)
+        by_key.setdefault(b.name, b)
+    used: set[int] = set()
+    characters = []
+    for c in profile.characters:
+        b = by_key.get(c.character_id) or by_key.get(c.name)
+        if b is None or id(b) in used:
+            characters.append(c)
+            continue
+        used.add(id(b))
+        if not b.raw and c.raw:
+            b = dataclasses.replace(b)
+            b.raw = c.raw
+        if is_unnamed(b.name) and not is_unnamed(c.name):  # read before the game data knew them (a new release)
+            b = dataclasses.replace(b, name=c.name)
+        characters.append(b)
+    characters += [b for b in builds if id(b) not in used and b.name not in {c.name for c in characters}]
+    return dataclasses.replace(profile, characters=characters)
 
 
 def with_hoyolab(profile: PlayerProfile, builds: list[CharacterBuild]) -> PlayerProfile:
@@ -1450,8 +1534,9 @@ class LinkModal(discord.ui.Modal, title="Link your HoYoLAB account"):
         bot.hoyolab.forget(previous)
         bot.hoyolab.forget(uids)
         claimed = claim_linked(bot.claims, interaction.user.id, uids)
-        msg = (f"Linked: {describe_uids(uids)}. Lookups of these UIDs can now show every character, not just the "
-               "showcase, for anyone who looks them up. `/hoyolab unlink` deletes your cookies from the bot.")
+        msg = (f"Linked: {describe_uids(uids)}. Lookups of these UIDs now use your HoYoLAB data first and can show "
+               "every character, not just the showcase, for anyone who looks them up. `/hoyolab unlink` deletes your "
+               "cookies from the bot. Logging out of hoyolab.com in that browser ends the link.")
         if claimed:
             msg += f"\nClaimed for you: {describe_uids({g: [u] for g, u in claimed.items()})}."
         if any(len(u) > 1 for u in uids.values()):

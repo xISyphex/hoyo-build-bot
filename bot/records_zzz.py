@@ -1,7 +1,8 @@
 """ZZZ's battle records drawn as the same retro dashboard as its build card: a console with screws, each mode a
 panel cut into it, the totals on small readout screens, each battle a cartridge with its boss on a dark screen at the
-top (its whole picture, faded, with its name, level and HP on a band over its foot), its agents on little CRT monitors
-under that and its results under those."""
+top (its whole picture, faded, with its name, level and HP on a band over its foot; Shiyu Defense's lists every kind
+of enemy in the battle there instead, a row each over the faded boss), its agents on little CRT monitors under that and
+its results under those."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from . import card as base
 from . import card_zzz as z
 from . import record_icons
 from . import records_card as rc
-from .records import Enemy, Member, Record, Team, copies_label
+from .records import Enemy, Member, Record, Team
 
 W = rc.W  # as wide as the other games' records
 BADGES = Path(__file__).parent / "record_badges"  # each mode's emblem, from the game (zzz-<mode>.png)
@@ -35,6 +36,13 @@ FOE_H = 330  # the boss's screen over the agents: its whole picture, and its nam
 CHANGE_H = 20  # and a line more under the HP for its change since the boss last came, when it has one
 ART_FADE = 0.8  # the picture at most this opaque, fading further towards the text at its foot
 UP, DOWN, SAME = (110, 226, 120), (255, 96, 96), (150, 146, 168)  # more HP than last time, less, the same
+ROWS_PAD = 12  # Shiyu Defense's enemy rows: their padding on the boss's screen
+ROWS_HEAD = 26  # the "ENEMIES · 3 WAVES" line over them
+ROW_H = 46  # an enemy's row: portrait, name and HP, then its rank (and the boss's HP change)
+ROWS_ART = 120  # the boss's picture shows at least this much above the rows
+PORT = 38  # the portrait's size
+BOSS_FADE = 0.55  # the boss behind the rows at most this opaque, fainter where the rows are
+RANK_COLOR = {"boss": (255, 120, 96), "elite": (200, 150, 255)}  # the tag and the portrait's rim
 STAGE_H = 40  # the line over a stage of its own (Adversity Mode)
 SIDE_W = 150  # a stage's own numbers, as readouts beside its cartridge
 SIDE_H = 200  # and at most this tall, centred on it
@@ -168,30 +176,58 @@ def _rating(card: Image.Image, letter: str, cx: float, cy: float, r: float, holo
     z.dome_lamp(card, letter, cx, cy, r, holo)
 
 
-def _button(card: Image.Image, box, text: str, lit: bool) -> None:
-    """A small TV push button: amber when the agent has copies beyond the first, grey otherwise."""
+BUTTON_FACE = {5: (z.AMBER, (14, 10, 22)), 4: ((168, 112, 236), (250, 246, 255)),  # S gold, A purple, B blue:
+               3: ((84, 150, 236), (250, 246, 255))}  # face, text
+BUTTON_GREY = ((70, 66, 86), (200, 196, 220))  # the rank not known
+BUTTON_FONT = 12
+
+
+def _button(card: Image.Image, box, parts: list[tuple[str, int | None]]) -> None:
+    """A small TV push button split into halves, each coloured by its own rank whatever the number on it: the
+    Mindscape ("M2") by the agent's, the W-Engine's ("W1") by the W-Engine's (gold S, purple A, blue B; grey when
+    it isn't known), a dark seam between them."""
     k = z.SS
     x0, y0, x1, y1 = box
     w, h = x1 - x0, y1 - y0
-    face = z.AMBER if lit else (70, 66, 86)
+    font = z._rubik(BUTTON_FONT * k, 800, True)
     layer = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
     grad = Image.linear_gradient("L").resize((w * k, h * k))
-    top, bottom = base._mix(face, (255, 255, 255), 0.3), base._mix(face, (0, 0, 0), 0.35)
-    fill = Image.composite(Image.new("RGBA", grad.size, bottom + (255,)), Image.new("RGBA", grad.size, top + (255,)), grad)
+    widths = [ImageDraw.Draw(layer).textlength(t, font=font) + 7 * k for t, _ in parts]
+    scale = w * k / sum(widths)
+    edges, x = [], 0.0
+    for wd in widths:
+        edges.append((round(x), round(x + wd * scale)))
+        x += wd * scale
+    for (a, b), (_, rarity) in zip(edges, parts):
+        face, _ = BUTTON_FACE.get(rarity or 0, BUTTON_GREY)
+        top, bottom = base._mix(face, (255, 255, 255), 0.3), base._mix(face, (0, 0, 0), 0.35)
+        fill = Image.composite(Image.new("RGBA", grad.size, bottom + (255,)), Image.new("RGBA", grad.size, top + (255,)), grad)
+        layer.paste(fill.crop((a, 0, b, h * k)), (a, 0))
     mask = Image.new("L", grad.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * k - 1, h * k - 1), 4 * k, fill=255)
-    layer.paste(fill, (0, 0), mask)
+    layer.putalpha(mask)
     d = ImageDraw.Draw(layer)
+    for a, _ in edges[1:]:  # the seam
+        d.line((a, 0, a, h * k), fill=(10, 8, 16, 255), width=k)
     d.rounded_rectangle((0, 0, w * k - 1, h * k - 1), 4 * k, outline=(10, 8, 16, 255), width=k)
-    d.text((w * k / 2, h * k / 2 + k / 2), text, font=z._rubik(12 * k, 800, True),
-           fill=(14, 10, 22, 255) if lit else (200, 196, 220, 255), anchor="mm")
+    for (a, b), (text, rarity) in zip(edges, parts):
+        _, ink = BUTTON_FACE.get(rarity or 0, BUTTON_GREY)
+        d.text(((a + b) / 2, h * k / 2 + k / 2), text, font=font, fill=ink + (255,), anchor="mm")
     card.alpha_composite(layer.resize((w, h), Image.LANCZOS), (x0, y0))
+
+
+def _button_parts(member: Member) -> list[tuple[str, int | None]]:
+    """The button's halves: ("M2", the agent's rank), then ("W1", the W-Engine's) when its copies are known."""
+    parts = [(f"M{member.copies}", member.rarity)] if member.copies is not None else []
+    if member.weapon_copies is not None:
+        parts.append((f"W{member.weapon_copies}", member.weapon_rarity))
+    return parts
 
 
 def _monitor(card: Image.Image, member: Member, icon: Image.Image | None, x: int, y: int, w: int, h: int,
              button: bool = True) -> None:
     """An agent on a little CRT: the picture on glass tinted by rarity (gold S, purple A), scanlines, the level
-    printed under it and the Mindscape on a push button."""
+    printed under it and the Mindscape and W-Engine on a push button split in two, each half by its own rank."""
     sx0, sy0, sx1, sy1 = z._bezel(card, (x, y, x + w, y + h), 9, 4, (10, 10, 18))
     gw, gh = sx1 - sx0, sy1 - sy0
     top, bottom = RARITY_GLASS.get(member.rarity, ((70, 66, 86), (20, 18, 28)))
@@ -211,10 +247,10 @@ def _monitor(card: Image.Image, member: Member, icon: Image.Image | None, x: int
     if member.level:
         draw.text((sx0 + 6, sy1 - 9), "LV", font=z.FONTS.silk, fill=(196, 192, 214), anchor="ls")
         draw.text((sx0 + 23, sy1 - 8), str(member.level), font=z._rubik(14, 700), fill=base.TEXT, anchor="ls")
-    label = copies_label("zzz", member) if button else ""
-    if label:
-        bw = round(draw.textlength(label, font=z._rubik(12, 800, True))) + 14
-        _button(card, (sx0 + 4, sy0 + 4, sx0 + 4 + bw, sy0 + 22), label, bool(member.copies))
+    parts = _button_parts(member) if button else []
+    if parts:
+        bw = round(sum(draw.textlength(t, font=z._rubik(BUTTON_FONT, 800, True)) + 7 for t, _ in parts)) + 2
+        _button(card, (sx0 + 4, sy0 + 4, sx0 + 4 + bw, sy0 + 22), parts)
 
 
 def _percent(value: str) -> float:
@@ -312,11 +348,25 @@ def _has_change(foe: Enemy) -> bool:
     return foe.change is not None and bool(foe.hp)
 
 
+def _listed(team: Team) -> list[Enemy]:
+    """Every kind of enemy in the battle's rows (Shiyu Defense), boss first."""
+    return [e for w in team.waves for e in w.enemies]
+
+
+def _rows_h(team: Team) -> int:
+    rows = _listed(team)
+    return ROWS_HEAD + ROW_H * len(rows) if rows else 0
+
+
 def _foes_h(record: Record) -> int:
     """The boss's screen's height on this record's battles: 0 without bosses, a line taller when any boss has an HP
-    change to show (every screen as tall, each showing only its own lines)."""
+    change to show, taller still when a battle's every enemy has a row on it (every screen as tall, each showing only
+    its own lines)."""
     foes = [e for t in record.teams for e in t.enemies]
-    return FOE_H + (CHANGE_H if any(map(_has_change, foes)) else 0) if foes else 0
+    if not foes:
+        return 0
+    rows = max(map(_rows_h, record.teams), default=0)
+    return max(FOE_H + (CHANGE_H if any(map(_has_change, foes)) else 0), 2 * ROWS_PAD + rows + ROWS_ART if rows else 0)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -445,6 +495,119 @@ def _foe(card: Image.Image, foe: Enemy | None, pic: Image.Image | None, box) -> 
             z._silk(draw, (x + tw + 10, y + 4), vs)
 
 
+def _label_w(draw: ImageDraw.ImageDraw, text: str) -> float:
+    """A silkscreen label's width (see z._silk)."""
+    return sum(draw.textlength(ch, font=z.FONTS.silk) for ch in text) + 2.4 * (len(text) - 1) if text else 0
+
+
+def _short(name: str) -> str:
+    """A long name's own part: 'Miasmic Trooper - Shieldguard' -> 'Shieldguard'."""
+    return name.rsplit(" - ", 1)[-1].strip() or name
+
+
+def _backdrop(pic: Image.Image, w: int, hh: int, rows_top: int) -> Image.Image:
+    """The boss behind the enemy rows: its whole picture as large as the screen holds it, at most BOSS_FADE opaque,
+    fading further where the rows start and at its sides (the game's card pictures are cut off straight there)."""
+    layer = _foe_art(pic, w, hh)
+    edge = max(0, min(255, round(255 * rows_top / hh)))
+    ramp = Image.linear_gradient("L").resize((w, hh)).point(
+        lambda v: round(255 * BOSS_FADE / ART_FADE * (1 - 0.5 * max(0.0, min(1.0, (v - edge + 30) / 60)))))
+    layer.putalpha(ImageChops.multiply(layer.getchannel("A"), ramp))
+    return layer
+
+
+def _portrait(card: Image.Image, foe: Enemy, pic: Image.Image | None, x: float, y: float) -> None:
+    """An enemy's small portrait on a dark screen (the top of its card picture), its rim coloured by rank."""
+    n, k = PORT, z.SS
+    tile = Image.new("RGBA", (n, n), (10, 10, 18, 255))
+    if pic is not None:
+        tile.alpha_composite(rc._cover(_figure(pic, pic.width, pic.height), n, n, top=True))
+    mask = Image.new("L", (n * k, n * k), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, n * k - 1, n * k - 1), 6 * k, fill=255)
+    tile.putalpha(ImageChops.multiply(tile.getchannel("A"), mask.resize((n, n), Image.LANCZOS)))
+    card.alpha_composite(tile, (round(x), round(y)))
+    rim = Image.new("RGBA", (n * k, n * k), (0, 0, 0, 0))
+    colour = RANK_COLOR.get(foe.rank, (70, 66, 86))
+    ImageDraw.Draw(rim).rounded_rectangle((0, 0, n * k - 1, n * k - 1), 6 * k, outline=colour + (255,),
+                                          width=(2 if foe.rank else 1) * k)
+    card.alpha_composite(rim.resize((n, n), Image.LANCZOS), (round(x), round(y)))
+
+
+def _enemy_row(card: Image.Image, foe: Enemy, pic: Image.Image | None, x0: float, x1: float, y: float) -> None:
+    """One kind of enemy: its portrait, its name and HP on the first line, its rank under the name (and, for the
+    boss, its HP change since it last came)."""
+    _portrait(card, foe, pic, x0, y + (ROW_H - PORT) / 2)
+    draw = ImageDraw.Draw(card)
+    tx = x0 + PORT + 10
+    change = _has_change(foe)
+    two = bool(foe.rank or change)
+    y1 = y + (15 if two else ROW_H / 2)
+    y2 = y + 34
+    nf = z._rubik(16, 700)
+    value, hp_w, big = (_hp(foe) if foe.hp else ""), 0, nf
+    name = _typeable(foe.name or "Unknown", nf)
+    names = [name, _short(name)]
+    room = 0
+    for size in (16, 15, 14, 13):  # the HP's digits get smaller before the name is cut short
+        big = z._rubik(size, 700)
+        hp_w = _label_w(draw, "HP") + 5 + draw.textlength(value, font=big) if value else 0
+        room = x1 - tx - hp_w - 12
+        if any(draw.textlength(n, font=nf) <= room for n in names):
+            break
+    name = next((n for n in names if draw.textlength(n, font=nf) <= room), base._fit_text(draw, names[-1], nf, room))
+    draw.text((tx, y1), name, font=nf, fill=base.TEXT, anchor="lm")
+    if value:
+        hx = x1 - hp_w
+        z._silk(draw, (hx, y1 + 4), "HP")
+        draw.text((hx + _label_w(draw, "HP") + 5, y1 + 1), value, font=big, fill=z.AMBER, anchor="lm")
+    x = tx
+    if foe.rank:
+        z._silk(draw, (x, y2 + 4), foe.rank.upper(), RANK_COLOR[foe.rank])
+        x += _label_w(draw, foe.rank.upper()) + 12
+    if change:  # "+12.5%  VS 30 OCT · V3.3"
+        cf = z._rubik(14, 700)
+        text, colour = _change(foe.change, cf)
+        tw = draw.textlength(text, font=cf)
+        draw.text((x, y2 + 1), text, font=cf, fill=colour, anchor="lm")
+        vs = f"VS {foe.prev_season.upper()}" if foe.prev_season else ""
+        if vs and x + tw + 10 + _label_w(draw, vs) <= x1:
+            z._silk(draw, (x + tw + 10, y2 + 4), vs)
+
+
+def _enemy_rows(card: Image.Image, team: Team, images: dict, box) -> None:
+    """A Shiyu Defense battle's every kind of enemy on the boss's screen: the boss's picture faded behind, and at the
+    screen's foot "ENEMIES · 3 WAVES" over a row each (see _enemy_row), the boss's first."""
+    sx0, sy0, sx1, sy1 = z._bezel(card, box, 10, 5)
+    w, hh = sx1 - sx0, sy1 - sy0
+    rows = _listed(team)
+    top = hh - ROWS_PAD - _rows_h(team)  # where the rows start, on the screen
+    screen = Image.new("RGBA", (w, hh), (0, 0, 0, 0))
+    boss = next((e for e in team.enemies if e.art and e.art in images), None)
+    if boss is not None:
+        screen.alpha_composite(_backdrop(images[boss.art], w - 8, hh - 6, top), (4, 2))
+    rise = 60  # a dark shade under the rows, rising softly out of the picture
+    ramp = Image.linear_gradient("L").resize((w, hh - top + rise)).point(lambda v: round(min(1, v / 70) * 150))
+    shade = Image.new("RGBA", ramp.size, (6, 6, 10, 255))
+    shade.putalpha(ramp)
+    screen.alpha_composite(shade, (0, top - rise))
+    mask = Image.new("L", (w, hh), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, hh - 1), 6, fill=255)
+    screen.putalpha(ImageChops.multiply(screen.getchannel("A"), mask))
+    card.alpha_composite(screen, (sx0, sy0))
+    draw = ImageDraw.Draw(card)
+    x0, x1 = sx0 + 14, sx1 - 14
+    y = sy0 + top
+    count = max((wv.waves for wv in team.waves), default=0)
+    head = "ENEMIES" + (f" · {count} WAVE{'S' if count != 1 else ''}" if count else "")
+    cy = y + ROWS_HEAD / 2
+    z._silk(draw, (x0, cy + 4), head, z.TEAL)
+    draw.line((x0 + _label_w(draw, head) + 12, cy, x1, cy), fill=(56, 54, 72), width=1)
+    y += ROWS_HEAD
+    for foe in rows:
+        _enemy_row(card, foe, images.get(foe.icon or foe.art or ""), x0, x1, y)
+        y += ROW_H
+
+
 def _team(card: Image.Image, team: Team, images: dict, box, mode: str, stars_style: str = "", foes: int = 0) -> None:
     """A team as a cartridge: its name, its boss on a screen (foes tall, 0 for none), its agents (and Bangboo) on
     monitors under that, its results under them."""
@@ -461,7 +624,10 @@ def _team(card: Image.Image, team: Team, images: dict, box, mode: str, stars_sty
     top = sy0 + LABEL_H + 8
     if foes:
         foe = team.enemies[0] if team.enemies else None
-        _foe(card, foe, images.get(foe.art or "") if foe else None, (sx0 + 6, top, sx1 - 6, top + foes))
+        if _listed(team):  # Shiyu Defense: every enemy in a row, the boss behind them
+            _enemy_rows(card, team, images, (sx0 + 6, top, sx1 - 6, top + foes))
+        else:
+            _foe(card, foe, images.get(foe.art or "") if foe else None, (sx0 + 6, top, sx1 - 6, top + foes))
         top += foes + 10
     members = team.members[:4]
     row = len(members) * MON_W + max(0, len(members) - 1) * MON_GAP + (MON_GAP + BANGBOO if team.bangboo else 0)

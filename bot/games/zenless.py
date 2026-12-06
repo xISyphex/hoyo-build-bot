@@ -16,7 +16,7 @@ from collections import defaultdict
 
 from ..assets import Assets
 from ..models import CharacterBuild, Gear, PlayerProfile, Stat, Weapon
-from . import _with_raw, fmt_int
+from . import fmt_int, parse_each
 
 RARITY = {4: "S", 3: "A", 2: "B"}
 ELEMENTS = {
@@ -89,8 +89,29 @@ def _element(types: list[str]) -> str:
 
 # element types in the game data -> the name of the element icon on Nanoka (Hakushin's new home)
 ELEMENT_ICONS = {"Elec": "Electric", "Physics": "Physical", "Fire": "Fire", "Ice": "Ice", "Ether": "Ether",
-                 "FireFrost": "Frost", "AuricEther": "AuricInk", "Wind": "Wind"}
-SPECIALTIES = {"Attack", "Stun", "Anomaly", "Support", "Defense", "Rupture"}  # have an icon on Enka
+                 "FireFrost": "Frost", "AuricEther": "AuricInk", "GenesisFlare": "GenesisFlare", "Wind": "Wind"}
+
+
+def specialty_icon(spec: str | None) -> str | None:
+    """The specialty's symbol on Enka (IconAttack.png ... IconArmorer.png). Every specialty gets one, so a new one
+    shows up too: when Enka lacks it, the card falls back to the same name on Hakushin (bot/card.py mirror_url)."""
+    return f"https://enka.network/ui/zzz/Icon{spec}.png" if spec else None
+
+
+# Ben's core passive: ATK + this share of his DEF, by core skill level (0 = none, 6 = F)
+BEN_ATK_FROM_DEF = [0.4, 0.46, 0.52, 0.6, 0.66, 0.72, 0.8]
+ARMORER_CRIT_FROM_CRIT_DMG = 0.35  # Armorer core passive: +0.35% initial CRIT Rate per 1% initial CRIT DMG
+
+
+def _corrections(avatar_id: str, meta: dict, core: int, total) -> dict[int, float]:
+    """Panel stats that come from other panel stats, which the game (and Enka's site, ZZZCard's corrections) add
+    after everything else. Returns flat additions per stat group."""
+    extra: dict[int, float] = {}
+    if avatar_id == "1121" and 0 <= core < len(BEN_ATK_FROM_DEF):
+        extra[121] = math.floor(math.floor(total(131)) * BEN_ATK_FROM_DEF[core])
+    if meta.get("ProfessionType") == "Armorer":  # Sunbringer, Claret
+        extra[201] = math.floor(total(211) * ARMORER_CRIT_FROM_CRIT_DMG)
+    return extra
 
 
 def parse_character(assets: Assets, info: dict) -> CharacterBuild:
@@ -202,9 +223,15 @@ def parse_character(assets: Assets, info: dict) -> CharacterBuild:
         elif count >= 2:
             set_bonuses.append(f"2pc {suit_name}")
 
+    def total_of(group: int) -> float:
+        return base[group] * (1 + pct[group] / 10000) + flat[group]
+
+    for group, value in _corrections(avatar_id, meta, core, total_of).items():
+        flat[group] += value
+
     stats = []
     for group, (label, display) in GROUPS.items():
-        total = base[group] * (1 + pct[group] / 10000) + flat[group]
+        total = total_of(group)
         if group not in ALWAYS_SHOWN and not total:
             continue
         if display == "pct":
@@ -243,7 +270,7 @@ def parse_character(assets: Assets, info: dict) -> CharacterBuild:
         set_bonuses=set_bonuses,
         notes=["W-Engine and disc main stats use Enka's approximate formulas and may be off by 1."],
         art_url=f"https://enka.network{image}" if image else None,
-        path_icon=f"https://enka.network/ui/zzz/Icon{spec}.png" if (spec := meta.get("ProfessionType")) in SPECIALTIES else None,
+        path_icon=specialty_icon(meta.get("ProfessionType")),
         element_icon=next((f"https://static.nanoka.cc/assets/zzz/Icon{ELEMENT_ICONS[t]}.webp" for t in elements if t in ELEMENT_ICONS), None),
     )
 
@@ -260,7 +287,7 @@ def parse_profile(assets: Assets, uid: str, data: dict) -> PlayerProfile:
     player = data.get("PlayerInfo", {})
     profile = player.get("SocialDetail", {}).get("ProfileDetail", {})
     avatars = (player.get("ShowcaseDetail") or {}).get("AvatarList") or []
-    characters = [_with_raw(parse_character(assets, a), a) for a in avatars]
+    characters = parse_each(parse_character, assets, avatars, "zzz")
     return PlayerProfile(
         game="zzz",
         uid=uid,

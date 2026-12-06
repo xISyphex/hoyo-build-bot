@@ -50,6 +50,19 @@ class Enemy:
     prev_season: str = ""  # that season's name
     voracity: list[float] = field(default_factory=list)  # Voracity Corrosion's monster_param (see hsr_enemies)
     corrosion: int = 0  # the corrosion level
+    rank: str = ""  # Star Rail's wave rows: "boss", "elite" or "" for an add
+    icon: str | None = None  # and its portrait there
+    count: int = 1  # how many stand at the wave's start (0: it only comes in later)
+    summon: bool = False  # summoned by the boss (only known for corroded ones, see hsr_enemies.stage_waves)
+
+
+@dataclass
+class Wave:
+    """One wave of a Star Rail node, every kind of enemy in it once (see hsr_enemies.stage_waves); or a ZZZ Shiyu
+    Defense battle's every kind of enemy, over all its waves (see zzz_enemies.room_waves)."""
+    enemies: list[Enemy] = field(default_factory=list)
+    endless: bool = False  # Pure Fiction: more keep coming in
+    waves: int = 0  # ZZZ: how many waves these enemies come in (the data doesn't say which comes in which)
 
 
 @dataclass
@@ -69,6 +82,7 @@ class Team:
     # layer id; Deadly Assault: the boss's name, then its place
     key: str = ""
     enemies: list[Enemy] = field(default_factory=list)  # the node's enemies (ZZZ: the boss), shown over its team
+    waves: list[Wave] = field(default_factory=list)  # every wave with all its enemies (ZZZ: all its enemies), under them
 
 
 @dataclass
@@ -464,16 +478,28 @@ def _boss_lookup(rec: Record, season, floor) -> None:
 def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
     """Gives each node its enemies from the game data (see hsr_enemies and zzz_enemies), in place of HoYoLAB's
     (picture and name only). A team's key may name several ways to find it, split by "|" (Anomaly Arbitration: the
-    maze id, then the knight's place; Deadly Assault: the boss's name, then its place)."""
+    maze id, then the knight's place; Deadly Assault: the boss's name, then its place). Star Rail's waves come under
+    "_waves", by the same keys."""
+    def made(e: dict) -> Enemy:
+        return Enemy(e.get("name") or "", e.get("art"), int(e.get("level") or 0), int(e.get("hp") or 0),
+                     int(e.get("bars") or 1), [float(r) for r in e.get("phases") or ()],
+                     float(e["change"]) if e.get("change") is not None else None,
+                     str(e.get("prev_season") or ""), [float(v) for v in e.get("voracity") or () if isinstance(e.get("voracity"), list)],
+                     int(e.get("corrosion") or 0), str(e.get("rank") or ""), e.get("icon") or None, int(e.get("count", 1) or 0),
+                     bool(e.get("summon")))
+
+    waves = found.get("_waves") if isinstance(found.get("_waves"), dict) else {}
     for team in record.teams:
-        enemies = next((found[k] for k in team.key.split("|") if k and found.get(k)), None)
+        keys = [k for k in team.key.split("|") if k and k != "_waves"]
+        enemies = next((found[k] for k in keys if found.get(k)), None)
         if enemies:
-            team.enemies = [Enemy(e.get("name") or "", e.get("art"), int(e.get("level") or 0), int(e.get("hp") or 0),
-                                  int(e.get("bars") or 1), [float(r) for r in e.get("phases") or ()],
-                                  float(e["change"]) if e.get("change") is not None else None,
-                                  str(e.get("prev_season") or ""), [float(v) for v in e.get("voracity") or () if isinstance(e.get("voracity"), list)],
-                                  int(e.get("corrosion") or 0))
-                            for e in enemies]
+            team.enemies = [made(e) for e in enemies]
+        if shown := next((waves[k] for k in keys if waves.get(k)), None):
+            team.waves = [Wave([made(e) for e in w.get("enemies") or () if isinstance(e, dict)], bool(w.get("endless")),
+                               int(w.get("waves") or 0)) for w in shown if isinstance(w, dict)]
+            for foe in (f for w in team.waves for f in w.enemies):  # the boss's HP change, now shown in its row
+                if seen := next((e for e in team.enemies if e.change is not None and (e.name, e.hp) == (foe.name, foe.hp)), None):
+                    foe.change, foe.prev_season = seen.change, seen.prev_season
 
 
 def _da_team(c, label: str, place: str) -> Team:

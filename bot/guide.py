@@ -119,7 +119,9 @@ def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welco
         " On hoyolab.com on a PC, log in, press **Ctrl+Shift+I**, open **Application → Cookies**,"
         " and copy `ltuid_v2`, `ltoken_v2` and `ltmid_v2` into the form. They are a login to your HoYoLAB account,"
         " so only share them if you trust this bot's owner. `/hoyolab status` shows what is linked,"
-        " and `/hoyolab unlink` makes me forget them. Linking also registers your UIDs, so you can skip `-claim`.\nExample: `/hoyolab link`, then fill in the form.",
+        " and `/hoyolab unlink` makes me forget them. Linking also registers your UIDs, so you can skip `-claim`."
+        " Lookups of your linked UIDs then use your HoYoLAB data first, and the showcase only as a fallback."
+        " Logging out of hoyolab.com ends the link, so copy them in a private window and just close it.\nExample: `/hoyolab link`, then fill in the form.",
     )
     section(
         1,

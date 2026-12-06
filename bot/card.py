@@ -1252,7 +1252,10 @@ class CardMaker:
                     | {r.medal for r in records if r.medal})
         art = list({t.art for r in records for t in r.teams if t.art}  # boss pictures, kept larger
                    | {e.art for r in records for t in r.teams for e in t.enemies if e.art})  # Star Rail's enemies, whole
-        if any(e.voracity for r in records for t in r.teams for e in t.enemies):  # Voracity's Elation line
+        waved = [e for r in records for t in r.teams for w in getattr(t, "waves", ()) for e in w.enemies]
+        # the wave rows' small portraits (ZZZ's are the card pictures: a boss's comes once, with the art)
+        urls += list({e.icon for e in waved if e.icon} - set(urls) - set(art))
+        if any(e.voracity for r in records for t in r.teams for e in t.enemies + waved):  # Voracity's Elation line
             from .hsr_enemies import ELATION_ICON
             urls.append(ELATION_ICON)
         loaded = await asyncio.gather(*(self._image(u, ICON_MAX) for u in urls), *(self._image(u, ART_MAX) for u in art))
