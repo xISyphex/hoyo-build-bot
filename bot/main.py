@@ -27,6 +27,7 @@ from .card import CardMaker, server_name
 from .embeds import build_embed
 from .effective import EffectiveStats
 from .enka import ERRORS, EnkaClient, EnkaError
+from .games import is_unnamed
 from .guide import ART, OpenGuideButton, PageButton, guide_message, open_guide_view
 from .hoyolab import HoyolabClient, HoyolabError
 from .hoyolab_links import LinkStore, cookie_string, games_of, load_key
@@ -340,20 +341,12 @@ def make_command(game: str) -> app_commands.Command:
         # and the showcase is the fallback. Anyone else's UID reads the showcase first, as before.
         linked = bot.hoyolab.linked(game, uid)
         first = asyncio.ensure_future(bot.hoyolab.fetch(game, uid)) if linked else None
-        try:
-            profile = await bot.enka.fetch(game, uid)
-        except EnkaError as exc:
-            # A UID that doesn't exist stays an error; with Enka down, HoYoLAB can still help.
-            if not linked and (not hoyolab or str(exc) in (ERRORS[400], ERRORS[404])):
-                await interaction.followup.send(str(exc))
-                return
-            problem = str(exc)
-        except Exception:
-            log.exception("Failed to load %s profile %s", game, uid)
-            if not hoyolab:
-                await interaction.followup.send("Something went wrong reading that profile. Try again later.")
-                return
-            problem = "Something went wrong reading that profile on Enka.Network."
+        profile, saved_note, problem = await showcase(bot, game, uid)
+        # A UID that doesn't exist stays an error; with Enka down (and no recent showcase), HoYoLAB can still help.
+        if problem and not linked and (not hoyolab or problem in (ERRORS[400], ERRORS[404])):
+            await interaction.followup.send("Something went wrong reading that profile. Try again later."
+                                            if problem == ENKA_FAILED else problem)
+            return
         if profile is None:
             profile = PlayerProfile(game, uid, f"UID {uid}", 0, [], 60, PROFILE_URLS[game].format(uid=uid))
         if first is not None:
@@ -419,6 +412,8 @@ def make_command(game: str) -> app_commands.Command:
         if linked and hoyolab_problem and build.source != "hoyolab":  # e.g. the link expired: say why it's the showcase
             reply["content"] = "\n".join(filter(None, [reply.get("content"), f"-# {hoyolab_problem} Showing the "
                                                         "in-game showcase instead."]))
+        if saved_note and build.source == "enka":
+            reply["content"] = "\n".join(filter(None, [reply.get("content"), saved_note]))
         await interaction.followup.send(**reply)
 
     @command.autocomplete("character")
@@ -866,6 +861,55 @@ def make_stats_command(game: str) -> app_commands.Command:
     return command
 
 
+ENKA_FAILED = "Something went wrong reading that profile on Enka.Network."
+
+
+async def showcase(bot: HoyoBot, game: str, uid: str) -> tuple[PlayerProfile | None, str | None, str | None]:
+    """The player's Enka.Network showcase, a note for the reply when it isn't a fresh one, and the error when there
+    is no showcase at all.
+
+    When Enka can't be read just now (timeouts, rate limits, maintenance, a response that can't be read), the
+    showcase it gave for this UID in the last few hours is used, so the player's showcase characters still show:
+    HoYoLAB read with the bot's own login may only add characters, and for other players it often has none or only
+    some of them. A showcase with a character the game data doesn't know yet (a new release) makes the game data
+    download again, so that character can be looked up by name at once."""
+    saved = None
+    try:
+        profile = await bot.enka.fetch(game, uid)
+    except EnkaError as exc:
+        if str(exc) in (ERRORS[400], ERRORS[404]) or (saved := bot.enka.last_known(game, uid)) is None:
+            return None, None, str(exc)
+        log.warning("Enka.Network failed for %s %s (%s); using its showcase from %ds ago", game, uid, exc, saved[1])
+        profile = saved[0]
+    except Exception:
+        log.exception("Failed to load %s profile %s", game, uid)
+        if (saved := bot.enka.last_known(game, uid)) is None:
+            return None, None, ENKA_FAILED
+        profile = saved[0]
+    if await learn_new_characters(bot, game, profile):
+        profile = (bot.enka.last_known(game, uid) or (profile,))[0]
+    note = None
+    if saved is not None:
+        note = f"-# Enka.Network didn't answer just now, so this is their showcase from <t:{int(time.time() - saved[1])}:R>."
+    return profile, note, None
+
+
+async def learn_new_characters(bot: HoyoBot, game: str, profile: PlayerProfile) -> bool:
+    """Downloads the game data again when the showcase has a character it doesn't know yet (a new release, before the
+    twice-daily refresh), at most once an hour (shared with the banner check). True when it did."""
+    unknown = [c.character_id for c in profile.characters if is_unnamed(c.name)]
+    if not unknown or time.monotonic() - bot._banner_refresh <= 3600:
+        return False
+    bot._banner_refresh = time.monotonic()
+    log.info("New characters on a %s showcase, reading the game data again: %s", game, unknown)
+    try:
+        await bot.assets.refresh(bot.session)
+    except Exception:
+        log.exception("Could not read the game data again")
+        return False
+    return True
+
+
 def pick(bot: HoyoBot, game: str, profile: PlayerProfile, query: str) -> str | None:
     """The character the caller means, if it's in this profile.
 
@@ -916,6 +960,8 @@ def hoyolab_first(profile: PlayerProfile, builds: list[CharacterBuild]) -> Playe
         if not b.raw and c.raw:
             b = dataclasses.replace(b)
             b.raw = c.raw
+        if is_unnamed(b.name) and not is_unnamed(c.name):  # read before the game data knew them (a new release)
+            b = dataclasses.replace(b, name=c.name)
         characters.append(b)
     characters += [b for b in builds if id(b) not in used and b.name not in {c.name for c in characters}]
     return dataclasses.replace(profile, characters=characters)

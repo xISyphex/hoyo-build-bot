@@ -13,7 +13,7 @@ from collections import defaultdict
 
 from ..assets import Assets
 from ..models import CharacterBuild, Gear, PlayerProfile, Stat, Weapon
-from . import _with_raw, fmt_int, fmt_pct
+from . import fmt_int, fmt_pct, parse_each
 
 ELEMENTS = {
     "Thunder": "Lightning",
@@ -343,12 +343,13 @@ def parse_profile(assets: Assets, uid: str, data: dict) -> PlayerProfile:
     # Support characters are listed too (flagged _assist) and can repeat a
     # showcased one, so keep the first entry per character.
     seen = set()
-    characters = []
+    entries = []
     for info in detail.get("avatarDetailList", []):
         if info.get("avatarId") in seen:
             continue
         seen.add(info.get("avatarId"))
-        characters.append(_with_raw(parse_character(assets, info), info))
+        entries.append(info)
+    characters = parse_each(parse_character, assets, entries, "hsr")
     return PlayerProfile(
         game="hsr",
         uid=uid,

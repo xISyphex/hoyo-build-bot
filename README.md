@@ -151,7 +151,11 @@ own HoYoLAB data replaces the showcase's for every character it has (cards say
 "via HoYoLAB"), and the showcase is only the fallback, for characters HoYoLAB
 lacks or when HoYoLAB can't be read (an expired link is then mentioned under the
 card). Unlinked UIDs, including ones read with `HOYOLAB_COOKIES`, still use the
-showcase first. `gear_from` keeps working on such cards.
+showcase first: HoYoLAB can only add characters to it, never hide one. When
+Enka.Network can't be read for a moment, the showcase it gave for that UID in the
+last 6 hours is used (with a note), and a showcase character the game data
+doesn't know yet (a new release) makes the bot download the game data again
+(at most once an hour). `gear_from` keeps working on such cards.
 
 The bot never removes a link by itself. A link stops working when HoYoLAB ends
 the login its cookies belong to, for example when the person logs out of
