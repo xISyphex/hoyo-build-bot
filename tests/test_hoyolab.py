@@ -18,6 +18,8 @@ from bot.card import draw_card
 from bot.hoyolab import NOTE, HoyolabClient, HoyolabError, genshin_build, starrail_build, zzz_build
 import json
 
+from bot.enka import EnkaClient, EnkaError
+from bot.games import zenless
 from bot.hoyolab_links import LinkStore, cookie_string, games_of, load_key
 from bot.main import hoyolab_first, pick, with_hoyolab
 from bot.models import CharacterBuild, PlayerProfile
@@ -355,6 +357,125 @@ class LinkedFirstTest(unittest.TestCase):
         enka, hoyolab, shown, sent = self._run(False, self.hoyolab)
         self.assertEqual((enka, hoyolab), ([self.UID], []))
         self.assertEqual(shown[0].source, "enka")
+
+
+class UnlinkedShowcaseTest(unittest.TestCase):
+    """/zzz (and /genshin, /hsr) for a UID nobody linked: the Enka showcase's characters always show. HoYoLAB read with
+    the bot's own login (HOYOLAB_COOKIES) may only add characters: for other players it often has none or only some."""
+
+    UID = "1300003409"  # the public ZZZ sample (tests/fixtures/zzz_live.json)
+
+    def setUp(self):
+        self.assets = Assets("data")
+        self.assets.load()
+        self.data = json.loads((Path(__file__).parent / "fixtures" / "zzz_live.json").read_text(encoding="utf-8"))
+        self.enka = EnkaClient(None, self.assets)
+        self.answers = []  # what Enka.Network answers, in order: a response or an EnkaError
+
+        async def get(path):
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return copy.deepcopy(answer)
+
+        self.enka._get = get
+        # what the bot's own HoYoLAB login sees of this player: someone else, not Vivian
+        self.bot_login = [_build("Ellen", "1191", "hoyolab", game="zzz")]
+        self.data_refreshed = -3600.0  # the bot's _banner_refresh, kept from one lookup to the next
+
+    def _run(self, character, hoyolab=None, cached=None):
+        from unittest import mock
+
+        from bot.main import make_command
+
+        shown, sent = [], []
+        hoyolab = self.bot_login if hoyolab is None else hoyolab
+
+        async def hoyolab_fetch(game, uid):
+            if isinstance(hoyolab, Exception):
+                raise hoyolab
+            return hoyolab
+
+        async def render(bot, profile, build, donor=None):
+            shown.append(build)
+            return {"content": None}
+
+        async def defer(**kwargs):
+            pass
+
+        async def send(*args, **kwargs):
+            sent.append(kwargs.get("content") or (args[0] if args else None))
+
+        bot = SimpleNamespace(
+            claims=SimpleNamespace(get=lambda *a: self.UID), links=None, access=SimpleNamespace(is_owner=lambda u: True),
+            enka=self.enka, assets=self.assets, session=None, _banner_refresh=self.data_refreshed,
+            hoyolab=SimpleNamespace(available=lambda game, uid: True, linked=lambda game, uid: False,
+                                    fetch=hoyolab_fetch, cached=lambda game, uid: cached),
+            unreleased=SimpleNamespace(build=lambda *a: None))
+        interaction = SimpleNamespace(client=bot, user=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=defer), followup=SimpleNamespace(send=send))
+        with mock.patch("bot.main.render", render):
+            asyncio.run(make_command("zzz").callback(interaction, character, None, None, None))
+        self.data_refreshed = bot._banner_refresh
+        return shown, sent
+
+    def test_the_bot_login_only_adds_characters(self):
+        for cached in (None, self.bot_login):
+            self.enka._cache.clear()
+            self.answers = [self.data]
+            shown, sent = self._run("Vivian", cached=cached)
+            self.assertEqual([(b.name, b.source) for b in shown], [("Vivian", "enka")])
+        self.answers = [self.data]
+        self.enka._cache.clear()
+        shown, _ = self._run("Ellen")  # off the showcase: from the bot's login
+        self.assertEqual([(b.name, b.source) for b in shown], [("Ellen", "hoyolab")])
+
+    def test_enka_failing_uses_the_last_showcase(self):
+        # Before: a timeout made the lookup use only what the bot's login sees, which had no Vivian.
+        self.answers = [self.data]
+        asyncio.run(self.enka.fetch("zzz", self.UID))
+        self.enka._cache.clear()  # the showcase's ttl is over
+        self.answers = [EnkaError("Couldn't reach Enka.Network. Try again in a moment.")]
+        shown, sent = self._run("Vivian", hoyolab=HoyolabError("Their HoYoLAB Battle Chronicle is private."))
+        self.assertEqual([(b.name, b.source) for b in shown], [("Vivian", "enka")])
+        self.assertIn("Enka.Network didn't answer just now", sent[0])
+
+    def test_enka_failing_without_a_saved_showcase_still_reports_it(self):
+        self.answers = [EnkaError("Couldn't reach Enka.Network. Try again in a moment.")]
+        shown, sent = self._run("Vivian")
+        self.assertEqual(shown, [])
+        self.assertEqual(sent, ["Couldn't reach Enka.Network. Try again in a moment."])
+
+    def test_a_new_agent_on_the_showcase_reads_the_game_data_again(self):
+        # Before: an agent the bot's game data didn't know yet was "Agent 1331", so "Vivian" wasn't found and the
+        # reply named only HoYoLAB.
+        avatars = self.assets.data["zzz_avatars"]
+        vivian = avatars.pop("1331")
+        refreshed = []
+
+        async def refresh(session):
+            refreshed.append(1)
+            avatars["1331"] = vivian
+
+        self.assets.refresh = refresh
+        self.answers = [self.data]
+        shown, sent = self._run("Vivian")
+        self.assertEqual(refreshed, [1])
+        self.assertEqual([(b.name, b.source) for b in shown], [("Vivian", "enka")])
+        self.assertEqual(sent, [None])
+        self.assertEqual([c.name for c in self.enka.cached("zzz", self.UID).characters][-1], "Vivian")
+        # at most once an hour
+        avatars.pop("1331")
+        self.enka._cache.clear()
+        self.answers = [self.data]
+        self._run("Vivian")
+        self.assertEqual(refreshed, [1])
+
+    def test_one_unreadable_entry_keeps_the_rest_of_the_showcase(self):
+        data = copy.deepcopy(self.data)
+        data["PlayerInfo"]["ShowcaseDetail"]["AvatarList"][0]["Level"] = "broken"
+        profile = zenless.parse_profile(self.assets, self.UID, data)
+        self.assertEqual([c.name for c in profile.characters], ["Nicole", "Corin", "Miyabi", "Soldier 11", "Vivian"])
 
 
 class HoyolabClientTest(unittest.TestCase):
