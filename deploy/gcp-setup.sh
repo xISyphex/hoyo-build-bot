@@ -77,6 +77,8 @@ if [ -x "$APP/.venv/bin/python" ] && ! "$APP/.venv/bin/python" -c 'import sys; s
   rm -rf "$APP/.venv"
 fi
 "$PY" -m venv "$APP/.venv"
+# Installs what requirements.txt added since the last run (numpy for the optimizer, ...) and keeps the rest.
+"$APP/.venv/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
 "$APP/.venv/bin/pip" install -q -r "$APP/requirements.txt"
 mkdir -p "$APP/data"
 chown -R hoyobot:hoyobot "$APP"
@@ -98,6 +100,25 @@ if ! grep -qE '^DISCORD_TOKEN=.+' "$ENV_FILE" 2>/dev/null; then
   printf 'DISCORD_TOKEN=%s\nCACHE_DIR=%s/data\n' "$token" "$APP" > "$ENV_FILE"
   echo "Token saved."
 fi
+
+# The optimizer website's settings (see DEPLOY.md, "Optimizer website"): added as comments when missing, so the
+# site stays off until the owner sets WEB_BASE_URL. Lines the owner already has (set or commented) are never touched.
+env_value() {  # the value of an uncommented KEY=value line, without quotes; empty when unset
+  sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*['\"]?([^'\"]*)['\"]?[[:space:]]*$/\1/p" "$ENV_FILE" | tail -n 1
+}
+if ! grep -qE '^[[:space:]]*#?[[:space:]]*WEB_BASE_URL[[:space:]]*=' "$ENV_FILE"; then
+  printf '\n# Optimizer website (DEPLOY.md, "Optimizer website"): set WEB_BASE_URL to the public https address\n# (Tailscale Funnel) and remove the # to switch it on.\n#WEB_BASE_URL=https://your-machine.your-tailnet.ts.net\n' >> "$ENV_FILE"
+fi
+if ! grep -qE '^[[:space:]]*#?[[:space:]]*WEB_HOST[[:space:]]*=' "$ENV_FILE"; then
+  printf '#WEB_HOST=127.0.0.1\n' >> "$ENV_FILE"
+fi
+if ! grep -qE '^[[:space:]]*#?[[:space:]]*WEB_PORT[[:space:]]*=' "$ENV_FILE"; then
+  printf '#WEB_PORT=8080\n' >> "$ENV_FILE"
+fi
+chmod 600 "$ENV_FILE"
+WEB_BASE_URL_SET="$(env_value WEB_BASE_URL)"
+WEB_PORT_SET="$(env_value WEB_PORT)"
+WEB_PORT_SET="${WEB_PORT_SET:-8080}"
 
 cat > /etc/systemd/system/hoyo-build-bot.service <<UNIT
 [Unit]
@@ -128,4 +149,20 @@ if systemctl is-active --quiet hoyo-build-bot; then
   echo "Done. The bot is running. Live logs: sudo journalctl -u hoyo-build-bot -f"
 else
   echo "The bot is not running. Send the lines above to whoever is helping you."
+fi
+
+echo
+if [ -z "$WEB_BASE_URL_SET" ]; then
+  echo "Optimizer website: off (WEB_BASE_URL is not set in $ENV_FILE). See DEPLOY.md, \"Optimizer website\"."
+else
+  if command -v curl >/dev/null && curl -fsS -o /dev/null --max-time 10 "http://127.0.0.1:$WEB_PORT_SET/api/hsr/meta"; then
+    echo "Optimizer website: running on port $WEB_PORT_SET, links point at $WEB_BASE_URL_SET"
+  else
+    echo "Optimizer website: WEB_BASE_URL is set, but nothing answers on port $WEB_PORT_SET yet (check the log above)."
+  fi
+  if command -v tailscale >/dev/null; then
+    echo "To make it reachable from the internet (once; it survives reboots), run:"
+    echo "  sudo tailscale funnel --bg $WEB_PORT_SET"
+    echo "Check with: tailscale funnel status"
+  fi
 fi
