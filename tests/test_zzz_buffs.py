@@ -246,7 +246,12 @@ class ApplyTest(unittest.TestCase):
         shown = [zb.label(s.name) for s in card_zzz.panel_rows(zb.apply(build, TEXTS))]
         self.assertNotIn("AP", shown)
         self.assertNotIn("AM", shown)
+        self.assertNotIn("ATK", shown)  # Syphex: Armorers don't use ATK either
+        self.assertIn("HP", shown)
+        self.assertIn("DEF", shown)
         self.assertIn("Sharp DMG", shown)
+        # an Armorer that counts ATK% as effective keeps the ATK row
+        self.assertIn("ATK", [zb.label(s.name) for s in card_zzz.panel_rows(zb.apply(build, TEXTS), {"ATK%"})])
         # without a buff it still shows, at 0%
         bare = dict(TEXTS, weapons={})
         self.assertIn("Sharp DMG", [zb.label(s.name) for s in card_zzz.panel_rows(zb.apply(build, bare))])
@@ -373,7 +378,7 @@ class ApplyTest(unittest.TestCase):
 
         sun = zb.apply(zenless.parse_character(self.assets, _sunbringer()), TEXTS)
         shown = check([zb.label(s.name) for s in card_zzz.panel_rows(sun)])
-        self.assertEqual(shown, ["HP", "ATK", "DEF", "Impact", "CR", "CDMG", "Auto Sharp.", "Fire DMG", "Lac. DMG",
+        self.assertEqual(shown, ["HP", "DEF", "Impact", "CR", "CDMG", "Auto Sharp.", "Fire DMG", "Lac. DMG",
                                  "Sharp DMG", "All RES PEN", "Fire RES PEN"])
         yixuan = zenless.parse_profile(self.assets, "1300003409", fixture("zzz.json")).characters[1]
         yixuan.calc = {**yixuan.calc, "sets": {"33100": 4}}

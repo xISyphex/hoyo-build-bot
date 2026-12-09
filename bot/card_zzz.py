@@ -391,7 +391,7 @@ INITIAL = (112, 108, 130)  # the initial value beside a buffed one
 # Rows a specialty doesn't use, left out (Syphex): Armorer, Rupture and Attack agents don't use Anomaly Proficiency or
 # Mastery (an Armorer's making room for Sharp DMG), Anomaly agents don't use DEF or Impact, Attack agents DEF
 DROPPED_ROWS = {
-    "Armorer": {"AP", "AM"},
+    "Armorer": {"AP", "AM", "ATK"},
     "Rupture": {"AP", "AM"},
     "Attack": {"AP", "AM", "DEF"},
     "Anomaly": {"DEF", "Impact"},
