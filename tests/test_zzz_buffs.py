@@ -87,6 +87,34 @@ class LabelTest(unittest.TestCase):
                 self.assertLessEqual(draw.textlength(text, font=f.tiny), room, text)
 
 
+    def test_every_disc_stat_fits_without_cutting(self):
+        # Disc cartridges use the panel's short names, "%" kept; widths from draw_card's grid and _cartridge
+        card_zzz.FONTS = card_zzz.FONTS or card_zzz.Fonts()
+        draw = ImageDraw.Draw(Image.new("RGB", (4, 4)))
+        f = card_zzz.FONTS
+        screen = round((card_zzz.W - 16 - 720 - 10) / 2) - 10  # a cartridge's screen
+        mains = [11103, 12103, 13103, 11102, 12102, 13102, 20103, 21103, 31203, 23103, 31402, 12202, 30502,
+                 31503, 31603, 31703, 31803, 31903, 32303]
+        subs = [11103, 11102, 12103, 12102, 13103, 13102, 20103, 21103, 31203, 23203]
+        self.assertEqual(card_zzz.disc_label(zenless._prop_stat(21103, 4800)), "CDMG")
+        self.assertEqual(card_zzz.disc_label(zenless._prop_stat(12102, 300)), "ATK%")
+        self.assertEqual(card_zzz.disc_label(zenless._prop_stat(23103, 2400)), "PEN%")
+        for pid in mains:
+            stat = zenless._prop_stat(pid, 4800)
+            with self.subTest(main=stat.name):
+                text = card_zzz.disc_label(stat).upper()
+                self.assertLessEqual(draw.textlength(text, font=f.small), screen - 86 - 36, text)
+                # the value in full beside an unfinished disc's level, at least a size down
+                width = draw.textlength("48.0%" if stat.value.endswith("%") else "2,200", font=f.mid)
+                self.assertLessEqual(86 + width + 8 + draw.textlength("+12", font=f.sub), screen - 6)
+        for pid in subs:
+            stat = zenless._prop_stat(pid, 4800)
+            with self.subTest(sub=stat.name):
+                text = card_zzz.disc_label(stat).upper()
+                room = screen - 10 - 5 * 8 - 8 - draw.textlength("28.8%", font=f.sub) - 8 - 10
+                self.assertLessEqual(draw.textlength(text, font=f.sub), room, text)
+
+
 class ParseTest(unittest.TestCase):
     def keys(self, text):
         return {(b.key, b.value) for b in zb.parse(text)}

@@ -471,6 +471,14 @@ def _weapon(card: Image.Image, build: CharacterBuild, box, accent, images) -> No
         y += 20
 
 
+def disc_label(stat) -> str:
+    """A disc line under the AGENT STATUS panel's short name (zzz_buffs.label), "%" kept: "ATK%", "CR", "PEN%"."""
+    name = stat.name
+    pct = name.endswith("%")
+    short = zb.label(name.rstrip("%"))
+    return short + ("%" if pct and not short.endswith("%") else "")
+
+
 def _cartridge(card: Image.Image, piece: Gear, icon, box, accent, max_level: int, wanted) -> None:
     """A disc as a cartridge: slot number on a lit key, the main stat on a readout, substats with LEDs per upgrade,
     spread over the whole cartridge."""
@@ -485,12 +493,16 @@ def _cartridge(card: Image.Image, piece: Gear, icon, box, accent, max_level: int
     draw.text(((key[0] + key[2]) / 2, (key[1] + key[3]) / 2 + 1), slot, font=f.slot, fill=(14, 12, 20), anchor="mm")
     tx = sx0 + 86
     counter = bool(wanted and piece.subs)
-    room, main = sx1 - tx - (40 if counter else 8), _name(piece.main).upper()
+    room, main = sx1 - tx - (36 if counter else 8), disc_label(piece.main).upper()  # the counter's digit: 18-33
     font = f.sub if draw.textlength(main, font=f.sub) <= room else f.small
-    draw.text((tx, sy0 + 18), base._fit_text(draw, main, font, room), font=font, fill=SILK, anchor="lm")
-    _text(card, (tx, sy0 + 52), piece.main.value, f.big, light, "lm")
-    if piece.level < max_level:
-        draw.text((tx + draw.textlength(piece.main.value, font=f.big) + 8, sy0 + 58), f"+{piece.level}", font=f.sub,
+    draw.text((tx, sy0 + 18), main, font=font, fill=SILK, anchor="lm")
+    level = f"+{piece.level}" if piece.level < max_level else ""
+    extra = draw.textlength(level, font=f.sub) + 8 if level else 0
+    # the value in full: a size smaller where the level beside it would run off the cartridge
+    vfont = f.big if draw.textlength(piece.main.value, font=f.big) + extra <= sx1 - 6 - tx else f.mid
+    _text(card, (tx, sy0 + 52), piece.main.value, vfont, light, "lm")
+    if level:
+        draw.text((tx + draw.textlength(piece.main.value, font=vfont) + 8, sy0 + 58), level, font=f.sub,
                   fill=SILK, anchor="lm")
     if counter:  # the effective roll count in the top right corner, without a box
         n = str(piece_count(piece, wanted))
@@ -505,9 +517,7 @@ def _cartridge(card: Image.Image, piece: Gear, icon, box, accent, max_level: int
         good = bool(wanted) and s.name in wanted
         color = AMBER if good else base.TEXT
         value_x = leds_x - 8
-        room = value_x - draw.textlength(s.value, font=f.sub) - 8 - (sx0 + 10)
-        draw.text((sx0 + 10, mid), base._fit_text(draw, _name(s).upper(), f.sub, room), font=f.sub,
-                  fill=AMBER if good else SILK, anchor="lm")
+        draw.text((sx0 + 10, mid), disc_label(s).upper(), font=f.sub, fill=AMBER if good else SILK, anchor="lm")
         _text(card, (value_x, mid), s.value, f.sub, color, "rm")
         ups = min(max(s.rolls - 1, 0), base.DOTS)
         for i in range(base.DOTS):  # one LED per possible upgrade, the used ones lit
