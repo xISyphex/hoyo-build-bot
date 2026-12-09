@@ -267,6 +267,30 @@ class ApplyTest(unittest.TestCase):
                 self.assertEqual("AP" in shown, keeps)
                 self.assertEqual("AM" in shown, keeps)
 
+    def test_anomaly_drops_def_and_impact_attack_drops_def(self):
+        # Syphex: Anomaly agents (Jane) don't use DEF or Impact, Attack agents (Ellen) don't use DEF; the rest keep them
+        anby = zenless.parse_profile(self.assets, "1300003409", fixture("zzz.json")).characters[0]
+        base_rows = [zb.label(s.name) for s in card_zzz.panel_rows(anby)]
+        self.assertIn("DEF", base_rows)
+        self.assertIn("Impact", base_rows)
+        for specialty, def_, impact in (("Anomaly", False, False), ("Attack", False, True), ("Stun", True, True),
+                                        ("Support", True, True), ("Defense", True, True), ("Rupture", True, True)):
+            with self.subTest(specialty=specialty):
+                anby.calc = {**anby.calc, "specialty": specialty}
+                shown = [zb.label(s.name) for s in card_zzz.panel_rows(anby)]
+                self.assertEqual("DEF" in shown, def_)
+                self.assertEqual("Impact" in shown, impact)
+                self.assertEqual([r for r in base_rows if r in shown], shown)  # nothing else changes, order kept
+        # Jane: her effective stats (no DEF) keep AP and AM, drop DEF and Impact
+        anby.calc = {**anby.calc, "specialty": "Anomaly"}
+        shown = [zb.label(s.name) for s in card_zzz.panel_rows(anby, {"ATK%", "AP", "PEN Ratio"})]
+        self.assertNotIn("DEF", shown)
+        self.assertNotIn("Impact", shown)
+        self.assertIn("AP", shown)
+        # an agent that counts DEF% as effective keeps the DEF row
+        anby.calc = {**anby.calc, "specialty": "Attack"}
+        self.assertIn("DEF", [zb.label(s.name) for s in card_zzz.panel_rows(anby, {"CRIT Rate", "DEF%"})])
+
     def test_effective_ap_keeps_its_row(self):
         # Miyabi (Attack) counts AP as effective: her AP row stays, AM still goes
         anby = zenless.parse_profile(self.assets, "1300003409", fixture("zzz.json")).characters[0]
@@ -274,6 +298,8 @@ class ApplyTest(unittest.TestCase):
         shown = [zb.label(s.name) for s in card_zzz.panel_rows(anby, {"CRIT Rate", "CRIT DMG", "ATK%", "AP"})]
         self.assertIn("AP", shown)
         self.assertNotIn("AM", shown)
+        self.assertNotIn("DEF", shown)
+        self.assertIn("Impact", shown)
 
     def test_effective_extras_survive_refresh(self):
         from types import SimpleNamespace
@@ -360,11 +386,11 @@ class ApplyTest(unittest.TestCase):
         self.assertLess(shown.index("AM"), shown.index("Fire DMG"))
 
     def test_most_rows_fit_without_cutting(self):
-        # An Anomaly agent keeps AP and AM: with PEN Ratio, Energy Regen, element DMG and both RES PEN rows, plus one
+        # A Stun agent keeps AP, AM, DEF and Impact: with PEN Ratio, Energy Regen, element DMG and both RES PEN rows, plus one
         # more, every name and value fits in the panel, nothing cut with "..."
         from bot import card as base
         build = zb.apply(zenless.parse_character(self.assets, _sunbringer(mindscape=6)), TEXTS)
-        build.calc = {**build.calc, "specialty": "Anomaly"}
+        build.calc = {**build.calc, "specialty": "Stun"}
         extra = [zenless.Stat("PEN Ratio", "24.0%"), zenless.Stat("Energy Regen", "1.20"), zenless.Stat("Anomaly Mastery", "150"),
                  zenless.Stat("Anomaly Proficiency", "420")]
         build.stats = [s for s in build.stats if zb.label(s.name) not in ("PEN%", "ER", "AM", "AP")] + extra
