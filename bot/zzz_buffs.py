@@ -14,7 +14,7 @@ FIXES corrects what the reader gets wrong. In combat a percent buff multiplies t
 combat ATK = initial ATK x (1 + ATK%) + flat ATK).
 
 Keys: "ATK%", "ATK", "HP%", "HP", "DEF%", "DEF", "Impact%", "Impact", "CR", "CDMG", "AP", "AM", "AM%", "PEN%", "PEN",
-"ER%", "ER", "SF", "Sheer DMG", "Lac. DMG", "Sharp DMG", "DMG" (all DMG) and "<Element> DMG" (e.g. "Fire DMG").
+"ER%", "ER", "Sheer F.", "Sheer DMG", "Lac. DMG", "Sharp DMG", "DMG" (all DMG) and "<Element> DMG" (e.g. "Fire DMG").
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ SPECIALTIES = ("Attack", "Stun", "Anomaly", "Support", "Defense", "Rupture", "Ar
 LABELS = {
     "HP": "HP", "Max HP": "HP", "ATK": "ATK", "DEF": "DEF", "Impact": "Impact", "CRIT Rate": "CR", "CRIT DMG": "CDMG",
     "Anomaly Proficiency": "AP", "AP": "AP", "Anomaly Mastery": "AM", "AM": "AM", "PEN Ratio": "PEN%", "PEN": "PEN",
-    "Energy Regen": "ER", "Energy Regen Rate": "ER", "Energy Generation Rate": "Energy Gen.", "Sheer Force": "SF",
+    "Energy Regen": "ER", "Energy Regen Rate": "ER", "Energy Generation Rate": "Energy Gen.", "Sheer Force": "Sheer F.",
     "Sheer DMG": "Sheer DMG", "Laceration DMG": "Lac. DMG", "Sharp DMG": "Sharp DMG", "Automatic Sharpness Accumulation": "Auto Sharp.",
     "Automatic Adrenaline Accumulation": "Auto Adren.", "Max Sharpness": "Max Sharp.", "Max Adrenaline": "Max Adren.",
     "Sharpness Generation Rate": "Sharp. Gen.", "Adrenaline Generation Rate": "Adren. Gen.",
@@ -119,7 +119,7 @@ def _key(match: re.Match, unit: str | None) -> tuple[str, str | None] | None:
     if text in simple:
         return simple[text], None
     if text == "Sheer Force":
-        return "SF", None
+        return "Sheer F.", None
     if text == "Anomaly Proficiency":
         return "AP", None
     if text == "PEN":
@@ -389,9 +389,9 @@ def apply(build, texts: dict):
             buffed[key] = value + buffs.get(ADDED[key], 0)
         elif key == elem_label:
             buffed[key] = value + buffs.get(element_dmg, 0) + buffs.get("DMG", 0)
-    if "SF" in initial:  # Rupture: Sheer Force is 30% of ATK and 10% of Max HP
-        buffed["SF"] = (initial["SF"] + 0.3 * (buffed.get("ATK", 0) - initial.get("ATK", 0))
-                        + 0.1 * (buffed.get("HP", 0) - initial.get("HP", 0)) + buffs.get("SF", 0))
+    if "Sheer F." in initial:  # Rupture: Sheer Force is 30% of ATK and 10% of Max HP
+        buffed["Sheer F."] = (initial["Sheer F."] + 0.3 * (buffed.get("ATK", 0) - initial.get("ATK", 0))
+                              + 0.1 * (buffed.get("HP", 0) - initial.get("HP", 0)) + buffs.get("Sheer F.", 0))
     for s in stats:
         key = label(s.name)
         if key in buffed:

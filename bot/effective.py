@@ -32,6 +32,16 @@ GI_PROPS = {
 }
 
 
+# Substats counted as effective on top of the game's own recommendation, per game and character id (Syphex). Added
+# when the table is read, so they survive every refresh from Hakushin.
+EXTRA = {
+    "zzz": {
+        "1091": ["AP"],   # Miyabi: Anomaly Proficiency
+        "1601": ["PEN"],  # Sunbringer: flat PEN
+    },
+}
+
+
 def _key(character_id) -> str:
     return str(character_id).split("-")[0]  # Genshin's Traveler ids carry their element ("10000007-704")
 
@@ -118,8 +128,9 @@ class EffectiveStats:
 
     def wanted(self, build: CharacterBuild) -> set[str] | None:
         """The substats this character wants, or None if nobody has said yet."""
-        names = self.table.get(build.game, {}).get(_key(build.character_id))
-        return set(names) if names else None
+        key = _key(build.character_id)
+        names = self.table.get(build.game, {}).get(key)
+        return set(names) | set(EXTRA.get(build.game, {}).get(key, ())) if names else None
 
     def recommended_sets(self, character_id, planar: bool) -> list[int]:
         """The ids of the relic (or planar) sets Star Rail itself recommends for a character, best first."""

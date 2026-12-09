@@ -66,7 +66,7 @@ class LabelTest(unittest.TestCase):
     def test_short_names(self):
         cases = {"Fire DMG Bonus": "Fire DMG", "Physical DMG Bonus": "Phys. DMG", "CRIT Rate": "CR",
                  "CRIT DMG": "CDMG", "PEN Ratio": "PEN%", "Energy Regen": "ER", "Anomaly Proficiency": "AP",
-                 "Laceration DMG": "Lac. DMG", "Automatic Sharpness Accumulation": "Auto Sharp.", "Sheer Force": "SF",
+                 "Laceration DMG": "Lac. DMG", "Automatic Sharpness Accumulation": "Auto Sharp.", "Sheer Force": "Sheer F.",
                  "Automatic Adrenaline Accumulation": "Auto Adren.", "Sheer DMG Bonus": "Sheer DMG"}
         for name, short in cases.items():
             self.assertEqual(zb.label(name), short)
@@ -199,13 +199,43 @@ class ApplyTest(unittest.TestCase):
         rows = _rows(zb.apply(zenless.parse_character(self.assets, claret), TEXTS))
         self.assertEqual(rows["Sharp DMG"], ("0.0%", None))
 
-    def test_other_specialties_keep_ap_and_am(self):
-        yixuan = zenless.parse_profile(self.assets, "1300003409", fixture("zzz.json")).characters[1]
-        names = [s.name for s in yixuan.stats]
-        self.assertNotIn("Sharp DMG Bonus", names)
-        shown = [zb.label(s.name) for s in card_zzz.panel_rows(yixuan)]
+    def test_rupture_and_attack_drop_ap_and_am_others_keep_them(self):
+        profile = zenless.parse_profile(self.assets, "1300003409", fixture("zzz.json"))
+        anby, yixuan = profile.characters
+        self.assertNotIn("Sharp DMG Bonus", [s.name for s in yixuan.stats])
+        for agent, specialty, keeps in ((anby, "Stun", True), (yixuan, "Rupture", False), (anby, "Attack", False),
+                                        (anby, "Anomaly", True)):
+            with self.subTest(specialty=specialty):
+                agent.calc = {**agent.calc, "specialty": specialty}
+                shown = [zb.label(s.name) for s in card_zzz.panel_rows(agent)]
+                self.assertEqual("AP" in shown, keeps)
+                self.assertEqual("AM" in shown, keeps)
+
+    def test_effective_ap_keeps_its_row(self):
+        # Miyabi (Attack) counts AP as effective: her AP row stays, AM still goes
+        anby = zenless.parse_profile(self.assets, "1300003409", fixture("zzz.json")).characters[0]
+        anby.calc = {**anby.calc, "specialty": "Attack"}
+        shown = [zb.label(s.name) for s in card_zzz.panel_rows(anby, {"CRIT Rate", "CRIT DMG", "ATK%", "AP"})]
         self.assertIn("AP", shown)
-        self.assertIn("AM", shown)
+        self.assertNotIn("AM", shown)
+
+    def test_effective_extras_survive_refresh(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EffectiveStats(tmp)
+            store.table["zzz"].update({"1091": ["CRIT Rate", "CRIT DMG", "ATK%"], "1601": ["CRIT Rate", "DEF%", "CRIT DMG"],
+                                       "1371": ["CRIT Rate", "CRIT DMG", "HP%"]})
+            store._save()
+            reread = EffectiveStats(tmp)
+            self.assertEqual(reread.table["zzz"]["1091"], ["CRIT Rate", "CRIT DMG", "ATK%"])  # not written into the file
+            miyabi = SimpleNamespace(game="zzz", character_id=1091)
+            self.assertEqual(reread.wanted(miyabi), {"CRIT Rate", "CRIT DMG", "ATK%", "AP"})
+            self.assertEqual(reread.wanted(SimpleNamespace(game="zzz", character_id="1601")),
+                             {"CRIT Rate", "DEF%", "CRIT DMG", "PEN"})
+            self.assertEqual(reread.wanted(SimpleNamespace(game="zzz", character_id="1371")), {"CRIT Rate", "CRIT DMG", "HP%"})
+            # AP and flat PEN discs count for them now
+            self.assertEqual(zenless._prop_stat(31203, 9).name, "AP")
+            self.assertEqual(zenless._prop_stat(23203, 9).name, "PEN")
 
     def test_fixes_by_hand(self):
         # Thorned Rose: the CRIT Rate needs 1,000 / 1,800 initial DEF (Sunbringer has more than 1,800 here)
@@ -221,6 +251,8 @@ class ApplyTest(unittest.TestCase):
         s = stats(yixuan)
         hp, atk = (int(s[k].replace(",", "")) for k in ("HP", "ATK"))
         self.assertEqual(s["Sheer Force"], f"{int(atk * 0.3 + hp * 0.1):,}")
+        self.assertEqual(zb.label("Sheer Force"), "Sheer F.")
+        self.assertIn("Sheer F.", [zb.label(st.name) for st in card_zzz.panel_rows(yixuan)])
         yixuan.calc = {**yixuan.calc, "sets": {"33100": 4}}  # as if she wore Yunkui Tales
         rows = _rows(zb.apply(yixuan, TEXTS))
         self.assertEqual(rows["Sheer DMG"], ("0.0%", "10.0%"))  # a row of its own, from 0%
