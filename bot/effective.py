@@ -66,12 +66,16 @@ class EffectiveStats:
         self.table: dict[str, dict[str, list[str]]] = {"genshin": {}, "hsr": {}, "zzz": {}}
         # Star Rail: the sets the game recommends per character, best first ({"relic": [ids], "planar": [ids]}).
         self.sets: dict[str, dict[str, list[int]]] = {}
+        # ZZZ effect texts for the combat buffs on the build card (bot/zzz_buffs.py): {"sets": {suit id: {"2", "4"}},
+        # "weapons": {id: {refinement: text}}, "agents": {id: {"passive": {level: [texts]}, "mindscapes": {n: text}}}}
+        self.zzz_texts: dict[str, dict] = {}
         self.updated = 0.0
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             for game in self.table:
                 self.table[game].update(data.get(game, {}))
             self.sets.update(data.get("hsr_sets", {}))
+            self.zzz_texts.update(data.get("zzz_texts", {}))
             self.updated = float(data.get("updated", 0))
         except FileNotFoundError:
             pass
@@ -82,13 +86,35 @@ class EffectiveStats:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_name(self.path.name + ".tmp")
-            tmp.write_text(json.dumps({**self.table, "hsr_sets": self.sets, "updated": self.updated}, indent=1, sort_keys=True), encoding="utf-8")
+            tmp.write_text(json.dumps({**self.table, "hsr_sets": self.sets, "zzz_texts": self.zzz_texts, "updated": self.updated}, indent=1, sort_keys=True), encoding="utf-8")
             tmp.replace(self.path)
         except OSError:
             log.exception("Could not save %s", self.path)
 
+    async def _refresh_zzz_texts(self, get, version: str | None, agents: dict) -> None:
+        """Disc set effects and W-Engine passives (per refinement), for the build card's combat buffs."""
+        if not version:
+            return
+        sets = await get(f"zzz/{version}/equipment.json")
+        weapons = await get(f"zzz/{version}/weapon.json")
+        texts: dict[str, dict] = {"sets": {}, "weapons": {}, "agents": agents or self.zzz_texts.get("agents", {})}
+        for suit, entry in (sets or {}).items():
+            en = entry.get("en") if isinstance(entry, dict) else None
+            if isinstance(en, dict):
+                texts["sets"][str(suit)] = {"2": en.get("desc2", ""), "4": en.get("desc4", "")}
+        ids = list(weapons or {})
+        details = await asyncio.gather(*(get(f"zzz/{version}/en/weapon/{wid}.json") for wid in ids))
+        for wid, detail in zip(ids, details):
+            talents = detail.get("talents") if isinstance(detail, dict) else None
+            if isinstance(talents, dict):
+                texts["weapons"][str(wid)] = {str(r): t.get("desc", "") for r, t in talents.items() if isinstance(t, dict)}
+        for part in ("sets", "weapons"):
+            if not texts[part]:  # Hakushin didn't answer: keep what we had
+                texts[part] = self.zzz_texts.get(part, {})
+        self.zzz_texts = texts
+
     def is_stale(self) -> bool:
-        return time.time() - self.updated > MAX_AGE or not self.sets
+        return time.time() - self.updated > MAX_AGE or not self.sets or not self.zzz_texts.get("weapons")
 
     def wanted(self, build: CharacterBuild) -> set[str] | None:
         """The substats this character wants, or None if nobody has said yet."""
@@ -121,6 +147,7 @@ class EffectiveStats:
             log.exception("Could not read Hakushin's manifest; keeping the saved effective stats")
             return
         sem = asyncio.Semaphore(8)
+        agents: dict[str, dict] = {}
 
         async def get(path: str):
             async with sem:
@@ -147,13 +174,24 @@ class EffectiveStats:
                 props = pick(detail) if isinstance(detail, dict) else None
                 if props:
                     self.table[game][_key(cid)] = names(props)
+                if game == "zzz" and isinstance(detail, dict):
+                    agents[_key(cid)] = zzz_agent_texts(detail)
                 relics = detail.get("relics") if game == "hsr" and isinstance(detail, dict) else None
                 if relics and (relics.get("set4_id_list") or relics.get("set2_id_list")):
                     self.sets[_key(cid)] = {"relic": [int(i) for i in relics.get("set4_id_list") or []],
                                             "planar": [int(i) for i in relics.get("set2_id_list") or []]}
+        await self._refresh_zzz_texts(get, (manifest.get("zzz") or {}).get("live"), agents)
         self.updated = time.time()
         self._save()
         log.info("Effective stats: %s", {g: len(t) for g, t in self.table.items()})
+
+
+def zzz_agent_texts(detail: dict) -> dict:
+    """An agent's core passive (per core level, 1 = none) and Mindscape texts, from Hakushin's character details."""
+    levels = ((detail.get("passive") or {}).get("level") or {}).values()
+    passive = {str(v.get("level")): [d for d in v.get("desc") or [] if d] for v in levels if isinstance(v, dict)}
+    mindscapes = {str(k): t.get("desc", "") for k, t in (detail.get("talent") or {}).items() if isinstance(t, dict)}
+    return {"passive": passive, "mindscapes": mindscapes}
 
 
 def piece_count(piece: Gear, wanted: set[str]) -> int:

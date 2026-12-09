@@ -344,7 +344,8 @@ def zzz_build(assets: Assets, agent) -> CharacterBuild:
         log.exception("Could not rebuild a showcase entry for HoYoLAB agent %s", getattr(agent, "id", "?"))
         raw = {}
     return dataclasses.replace(
-        skeleton, raw=raw, level=agent.level, constellation=agent.rank, stats=stats or skeleton.stats,
+        skeleton, raw=raw, calc=zz.buff_context(assets, raw) if raw else skeleton.calc, level=agent.level,
+        constellation=agent.rank, stats=stats or skeleton.stats,
         talents=talents or skeleton.talents, weapon=weapon, gear=gear, set_bonuses=_sets(gear), notes=[NOTE], source="hoyolab",
         # an outfit Enka doesn't know yet: HoYoLAB's own picture of it
         art_url=agent.banner_icon if outfit and skeleton.art_url == plain.art_url and getattr(agent, "banner_icon", None) else skeleton.art_url,

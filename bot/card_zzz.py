@@ -10,6 +10,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from . import card as base
 from . import record_icons
 from . import stat_icons
+from . import zzz_buffs as zb
 from .effective import piece_count
 from .embeds import ELEMENT_COLORS, ZZZ_RARITY, _is_zero, _name
 from .models import CharacterBuild, Gear
@@ -419,28 +420,67 @@ def _gauges(card: Image.Image, box, strips, counts) -> None:
         draw.text((x + w / 2, py + 24), str(n), font=f.count, fill=AMBER, anchor="mm")
 
 
+DIM_NAME = (104, 100, 122)  # stats the agent doesn't build: dimmed, like the reference site's grey rows
+DIM_VALUE = (138, 134, 156)
+INITIAL = (112, 108, 130)  # the initial value beside a buffed one
+
+
+def panel_rows(build: CharacterBuild) -> list:
+    """The panel's stats: zero ones left out unless a buff lifts them."""
+    return [s for s in build.stats if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed))]
+
+
 def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> None:
-    """The stat readout: a dark screen with one line per stat, its icon, the name and the value lit up."""
+    """The stat readout: one line per stat with its icon, its short name and its value; where combat buffs change it
+    (bot/zzz_buffs.py), the initial value dimmed, a chevron and the buffed value lit. Stats the agent builds are amber,
+    the rest dimmed."""
     f = FONTS
     sx0, sy0, sx1, sy1 = _bezel(card, box, 12, 6)
     draw = ImageDraw.Draw(card)
     _silk(draw, (sx0 + 12, sy0 + 18), "AGENT STATUS")
+    # "INITIAL > BUFFED" over the value columns, as on the reference site
+    head = [("INITIAL", INITIAL), (" \u203a ", INITIAL), ("BUFFED", AMBER)]
+    hx = sx1 - 12 - sum(draw.textlength(t, font=f.silk) + 1.2 * len(t) for t, _ in head)
+    for text, color in head:
+        base._spaced(draw, (hx, sy0 + 18), text, f.silk, color, 1.2, "ls")
+        hx += draw.textlength(text, font=f.silk) + 1.2 * len(text)
     draw.line((sx0 + 12, sy0 + 25, sx1 - 12, sy0 + 25), fill=(50, 48, 64, 255), width=1)
-    stats = [s for s in build.stats if not _is_zero(s.value)]
-    totals = {base.TOTAL_NAMES.get(n, n.rstrip("%")) for n in wanted or ()}
-    top, step = sy0 + 32, min(34, (sy1 - sy0 - 40) / max(len(stats), 1))
+    stats = panel_rows(build)
+    relevant = {zb.label(n) for n in (build.calc or {}).get("highlight", [])}
+    relevant |= {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
+    top = sy0 + 31
+    step = min(34, (sy1 - 4 - top) / max(len(stats), 1))
+    value_font = f.sub if step >= 24 else f.small
+    init_font = f.label if step >= 24 else f.tiny
+    # the columns: buffed values right-aligned at the edge, initial values right-aligned before a chevron
+    changed = [s for s in stats if s.buffed]
+    buffed_w = max((draw.textlength(s.buffed, font=value_font) for s in changed), default=0)
+    value_x = sx1 - 10
+    arrow_x = value_x - buffed_w - 9
+    init_x = arrow_x - 9
     light = base._mix(accent, (255, 255, 255), 0.35)
     for i, s in enumerate(stats):
-        mid = top + step * (i + 0.5)
-        name = _name(s)
-        dmg = ELEMENT_COLORS.get(name.split(" ")[0])
+        y0 = top + step * i
+        mid = y0 + step / 2
+        if i % 2 == 0:  # faint bands, so a row reads across to its values
+            draw.rounded_rectangle((sx0 + 4, y0 + 1, sx1 - 4, y0 + step - 1), 4, fill=(20, 19, 27))
+        name = zb.label(_name(s))
+        good = name in relevant
+        dmg = ELEMENT_COLORS.get(name.split(" ")[0].replace("Phys.", "Physical").replace("Elec.", "Electric"))
         orb = (dmg >> 16 & 255, dmg >> 8 & 255, dmg & 255) if dmg else accent
-        card.alpha_composite(stat_icons.icon(name, 18, SILK, orb), (sx0 + 12, round(mid - 9)))
-        color = AMBER if s.name in totals else light
-        value_w = draw.textlength(s.value, font=f.read)
-        draw.text((sx0 + 38, mid), base._fit_text(draw, name.upper(), f.small, sx1 - sx0 - 70 - value_w), font=f.small,
-                  fill=SILK, anchor="lm")
-        _text(card, (sx1 - 12, mid), s.value, f.read, color, "rm")
+        card.alpha_composite(stat_icons.icon(_name(s), 18, SILK if good else DIM_NAME, orb), (sx0 + 10, round(mid - 9)))
+        shown = s.buffed or s.value
+        if s.buffed:
+            draw.text((init_x, mid), s.value, font=init_font, fill=INITIAL, anchor="rm")
+            draw.text((arrow_x, mid), "\u203a", font=init_font, fill=INITIAL, anchor="mm")
+            room = init_x - draw.textlength(s.value, font=init_font) - 8 - (sx0 + 34)
+        else:
+            room = value_x - draw.textlength(shown, font=value_font) - 8 - (sx0 + 34)
+        draw.text((value_x, mid), shown, font=value_font, fill=(AMBER if good else light) if s.buffed else (AMBER if good else DIM_VALUE),
+                  anchor="rm")
+        label_font = next((fn for fn in (f.label, f.tiny) if draw.textlength(name.upper(), font=fn) <= room), f.tiny)
+        draw.text((sx0 + 34, mid), base._fit_text(draw, name.upper(), label_font, room), font=label_font,
+                  fill=AMBER if good else DIM_NAME, anchor="lm")
 
 
 def _weapon(card: Image.Image, build: CharacterBuild, box, accent, images) -> None:
