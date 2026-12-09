@@ -397,10 +397,23 @@ NO_ANOMALY = {"Armorer", "Rupture", "Attack"}
 LABEL_X, LABEL_GAP = 32, 6  # the readout's names: from the screen's left edge, and the least room before a value
 
 
+def _row_rank(key: str) -> int:
+    """Where a panel row goes: every other stat first, then the DMG% bonuses, then All RES PEN, the element's RES PEN
+    last (Syphex)."""
+    if key == "All RES PEN":
+        return 2
+    if key.endswith("RES PEN"):
+        return 3
+    if key.endswith(" DMG"):  # element, Sheer, Lac. and Sharp DMG; CRIT DMG is "CDMG"
+        return 1
+    return 0
+
+
 def panel_rows(build: CharacterBuild, wanted=None) -> list:
     """The panel's stats: zero ones left out unless a buff lifts them (an Armorer's Sharp DMG and the two RES PEN rows
     always show, dim at 0%), and AP and AM left out for Armorer, Rupture and Attack agents, except a stat the agent
-    counts as effective (Miyabi's AP)."""
+    counts as effective (Miyabi's AP). The rest keep their order, the DMG% bonuses and the RES PEN rows moved to the
+    bottom."""
     specialty = (build.calc or {}).get("specialty")
     armorer = specialty == "Armorer"
     keep = {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
@@ -412,7 +425,7 @@ def panel_rows(build: CharacterBuild, wanted=None) -> list:
         always = (armorer and key == "Sharp DMG") or key.endswith("RES PEN")  # asked for even at 0% (Syphex)
         if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed)) or always:
             rows.append(s)
-    return rows
+    return sorted(rows, key=lambda s: _row_rank(zb.label(_name(s))))
 
 
 def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> None:

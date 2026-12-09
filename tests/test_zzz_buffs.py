@@ -334,6 +334,31 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(rows["All RES PEN"], ("0.0%", "10.0%"))
         self.assertNotIn("Phys. RES PEN", rows)
 
+    def test_dmg_rows_then_res_pen_last(self):
+        # Syphex: the DMG% stats at the bottom, above All RES PEN, the element's RES PEN last; the rest keep their order
+        def check(shown):
+            dmg = [i for i, n in enumerate(shown) if n.endswith(" DMG")]
+            self.assertTrue(dmg)
+            self.assertEqual(shown[-2], "All RES PEN")
+            self.assertTrue(shown[-1].endswith("RES PEN") and shown[-1] != "All RES PEN")
+            self.assertEqual(dmg, list(range(len(shown) - 2 - len(dmg), len(shown) - 2)))
+            self.assertNotIn("CDMG", [shown[i] for i in dmg])
+            return shown
+
+        sun = zb.apply(zenless.parse_character(self.assets, _sunbringer()), TEXTS)
+        shown = check([zb.label(s.name) for s in card_zzz.panel_rows(sun)])
+        self.assertEqual(shown, ["HP", "ATK", "DEF", "Impact", "CR", "CDMG", "Auto Sharp.", "Fire DMG", "Lac. DMG",
+                                 "Sharp DMG", "All RES PEN", "Fire RES PEN"])
+        yixuan = zenless.parse_profile(self.assets, "1300003409", fixture("zzz.json")).characters[1]
+        yixuan.calc = {**yixuan.calc, "sets": {"33100": 4}}
+        shown = check([zb.label(s.name) for s in card_zzz.panel_rows(zb.apply(yixuan, TEXTS))])
+        self.assertIn("Sheer DMG", shown[-5:])
+        self.assertLess(shown.index("Sheer F."), shown.index("Sheer DMG"))
+        anomaly = zb.apply(zenless.parse_character(self.assets, _sunbringer()), TEXTS)
+        anomaly.calc = {**anomaly.calc, "specialty": "Anomaly"}
+        shown = check([zb.label(s.name) for s in card_zzz.panel_rows(anomaly)])
+        self.assertLess(shown.index("AM"), shown.index("Fire DMG"))
+
     def test_most_rows_fit_without_cutting(self):
         # An Anomaly agent keeps AP and AM: with PEN Ratio, Energy Regen, element DMG and both RES PEN rows, plus one
         # more, every name and value fits in the panel, nothing cut with "..."
