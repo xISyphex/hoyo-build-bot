@@ -314,6 +314,10 @@ def zzz_build(assets: Assets, agent) -> CharacterBuild:
     # in an outfit, Enka's picture of it when Enka knows the outfit (full body, like every other card's)
     skeleton = zz.parse_character(assets, {"Id": agent.id, "Level": agent.level, "TalentLevel": agent.rank, "SkinId": outfit}) if outfit else plain
     stats = [Stat(ZZZ_NAMES.get(p.name, p.name), p.final) for p in agent.properties if p.final not in ("", None)]
+    if stats and (skeleton.calc or {}).get("specialty") == "Armorer" and not any("Sharp DMG" in st.name for st in stats):
+        # HoYoLAB may not list it (it is 0% on the agent screen): after Laceration DMG, as the showcase's cards have it
+        at = next((i + 1 for i, st in enumerate(stats) if st.name.startswith("Laceration")), len(stats))
+        stats.insert(at, Stat(zz.SHARP_DMG, "0.0%"))
     talents = []
     for label in [label for _, label in zz.SKILLS]:
         skill = next((s for s in agent.skills if ZZZ_SKILLS.get(int(s.type)) == label), None)

@@ -388,9 +388,22 @@ DIM_VALUE = (138, 134, 156)
 INITIAL = (112, 108, 130)  # the initial value beside a buffed one
 
 
+# Armorer agents don't use Anomaly Proficiency or Mastery: their rows make room for Sharp DMG (Syphex)
+ARMORER_DROPS = {"AP", "AM"}
+
+
 def panel_rows(build: CharacterBuild) -> list:
-    """The panel's stats: zero ones left out unless a buff lifts them."""
-    return [s for s in build.stats if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed))]
+    """The panel's stats: zero ones left out unless a buff lifts them (an Armorer's Sharp DMG always shows), and an
+    Armorer's AP and AM left out."""
+    armorer = (build.calc or {}).get("specialty") == "Armorer"
+    rows = []
+    for s in build.stats:
+        key = zb.label(_name(s))
+        if armorer and key in ARMORER_DROPS:
+            continue
+        if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed)) or (armorer and key == "Sharp DMG"):
+            rows.append(s)
+    return rows
 
 
 def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> None:

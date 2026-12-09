@@ -78,7 +78,7 @@ class LabelTest(unittest.TestCase):
         f = card_zzz.FONTS
         two = 272 - 10 - draw.textlength("224.4%", font=f.sub) - 18 - draw.textlength("184.4%", font=f.label) - 8 - 34
         one = 272 - 10 - draw.textlength("1.50", font=f.sub) - 8 - 34
-        for name, _ in zenless.GROUPS.values():
+        for name in [n for n, _ in zenless.GROUPS.values()] + [zenless.SHARP_DMG]:
             with self.subTest(name=name):
                 text = zb.label(name).upper()
                 # stats no buff changes (Sharpness, Adrenaline) only ever show one value
@@ -120,8 +120,21 @@ class ParseTest(unittest.TestCase):
         return {(b.key, b.value) for b in zb.parse(text)}
 
     def test_weapon_passive_at_each_refinement(self):
-        self.assertEqual(self.keys(DRAGONFIRE["1"]), {("CR", 20), ("Fire DMG", 20)})  # Fire Sharp DMG isn't Fire DMG
-        self.assertEqual(self.keys(DRAGONFIRE["5"]), {("CR", 28), ("Fire DMG", 32)})
+        # Fire Sharp DMG isn't Fire DMG: it is Sharp DMG, for a Fire agent only
+        self.assertEqual(self.keys(DRAGONFIRE["1"]), {("CR", 20), ("Fire DMG", 20), ("Sharp DMG", 10)})
+        self.assertEqual(self.keys(DRAGONFIRE["5"]), {("CR", 28), ("Fire DMG", 32), ("Sharp DMG", 16)})
+        sharp = [b for b in zb.parse(DRAGONFIRE["1"]) if b.key == "Sharp DMG"]
+        self.assertEqual(sharp[0].element, "Fire")
+
+    def test_sharp_dmg(self):
+        self.assertEqual(self.keys("The equipper's CRIT Rate increases by 25%, and Electric DMG increases by 15%. When the "
+                                   "equipper uses an EX Special Attack or triggers Maim, Electric Sharp DMG dealt increases by "
+                                   "10% for 40s."), {("CR", 25), ("Electric DMG", 15), ("Sharp DMG", 10)})
+        # only Stun equippers give it, to the squad
+        buffs = zb.parse("If the equipper is a Stun character, using an EX Special Attack increases all squad members' "
+                         "Sharp DMG dealt by 8% for 25s.")
+        self.assertEqual([(b.key, b.value, b.specialty) for b in buffs], [("Sharp DMG", 8, "Stun")])
+        self.assertEqual(self.keys("When a CRIT is triggered, Sharp DMG doesn't receive the CRIT DMG Bonus."), set())
 
     def test_core_passive_leaves_formulas_and_other_skills_out(self):
         self.assertEqual(self.keys(SUNBRINGER_CORE), {("CR", 40)})
@@ -165,8 +178,34 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(rows["Fire DMG"], ("30.0%", "60.0%"))  # Dragonfire 20% + Mindscape 4's 10% DMG
         self.assertEqual(rows["CDMG"][1], None)  # Mindscape 6 isn't unlocked
         self.assertEqual(rows["Lac. DMG"], ("150.0%", None))
+        self.assertEqual(rows["Sharp DMG"], ("0.0%", "10.0%"))  # Dragonfire's Fire Sharp DMG
         self.assertEqual(rows["Auto Sharp."], ("1.50", None))
         self.assertIsNone(rows["HP"][1])
+
+    def test_armorer_panel_has_sharp_dmg_instead_of_ap_and_am(self):
+        build = zenless.parse_character(self.assets, _sunbringer())
+        names = [s.name for s in build.stats]
+        self.assertEqual(names[names.index("Laceration DMG") + 1], "Sharp DMG Bonus")
+        self.assertIn("Sharp DMG Bonus", build.calc["highlight"])
+        shown = [zb.label(s.name) for s in card_zzz.panel_rows(zb.apply(build, TEXTS))]
+        self.assertNotIn("AP", shown)
+        self.assertNotIn("AM", shown)
+        self.assertIn("Sharp DMG", shown)
+        # without a buff it still shows, at 0%
+        bare = dict(TEXTS, weapons={})
+        self.assertIn("Sharp DMG", [zb.label(s.name) for s in card_zzz.panel_rows(zb.apply(build, bare))])
+        # Claret: her W-Engine's Electric Sharp DMG, not Sunbringer's Fire one
+        claret = dict(_sunbringer(), Id=1611, Weapon={"Id": 14160, "Level": 60, "BreakLevel": 5, "UpgradeLevel": 1})
+        rows = _rows(zb.apply(zenless.parse_character(self.assets, claret), TEXTS))
+        self.assertEqual(rows["Sharp DMG"], ("0.0%", None))
+
+    def test_other_specialties_keep_ap_and_am(self):
+        yixuan = zenless.parse_profile(self.assets, "1300003409", fixture("zzz.json")).characters[1]
+        names = [s.name for s in yixuan.stats]
+        self.assertNotIn("Sharp DMG Bonus", names)
+        shown = [zb.label(s.name) for s in card_zzz.panel_rows(yixuan)]
+        self.assertIn("AP", shown)
+        self.assertIn("AM", shown)
 
     def test_fixes_by_hand(self):
         # Thorned Rose: the CRIT Rate needs 1,000 / 1,800 initial DEF (Sunbringer has more than 1,800 here)
