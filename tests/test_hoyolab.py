@@ -235,12 +235,19 @@ class HoyolabBuildTest(unittest.TestCase):
         sunbringer = {**ZZZ, "id": 1601, "name_mi18n": "Sunbringer", "full_name_mi18n": "Sunbringer", "avatar_profession": 7,
                       "properties": props}
         names = [s.name for s in zzz_build(self.assets, genshin.models.ZZZFullAgent(**sunbringer)).stats]
-        self.assertEqual(names[-3:], ["Laceration DMG", "Sharp DMG Bonus", "Automatic Sharpness Accumulation"])
+        self.assertEqual(names[-5:-2], ["Laceration DMG", "Sharp DMG Bonus", "Automatic Sharpness Accumulation"])
         # one HoYoLAB sends is kept as it is, and Ellen gets none
         sent = {**sunbringer, "properties": [*props, _zzz_prop(326, "Sharp DMG Bonus", "", "5.0%")]}
         stats = {s.name: s.value for s in zzz_build(self.assets, genshin.models.ZZZFullAgent(**sent)).stats}
         self.assertEqual(stats["Sharp DMG Bonus"], "5.0%")
         self.assertNotIn("Sharp DMG Bonus", [s.name for s in zzz_build(self.assets, genshin.models.ZZZFullAgent(**ZZZ)).stats])
+
+    def test_zzz_res_pen_rows(self):
+        # HoYoLAB has no RES PEN property: both rows are added at 0%, after PEN when it is listed
+        props = [*ZZZ["properties"], _zzz_prop(232, "PEN", "", "18"), _zzz_prop(305, "Energy Regen", "", "1.20")]
+        names = [(s.name, s.value) for s in zzz_build(self.assets, genshin.models.ZZZFullAgent(**{**ZZZ, "properties": props})).stats]
+        self.assertEqual(names[-4:], [("PEN", "18"), ("All-Attribute RES PEN", "0.0%"), ("Ice RES PEN", "0.0%"),
+                                      ("Energy Regen", "1.20")])
 
     def test_zzz_agents_can_swap_gear(self):
         """HoYoLAB's agents are rebuilt as showcase entries, so gear_from works with them in both directions."""

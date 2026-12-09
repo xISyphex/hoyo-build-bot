@@ -14,7 +14,8 @@ FIXES corrects what the reader gets wrong. In combat a percent buff multiplies t
 combat ATK = initial ATK x (1 + ATK%) + flat ATK).
 
 Keys: "ATK%", "ATK", "HP%", "HP", "DEF%", "DEF", "Impact%", "Impact", "CR", "CDMG", "AP", "AM", "AM%", "PEN%", "PEN",
-"ER%", "ER", "Sheer F.", "Sheer DMG", "Lac. DMG", "Sharp DMG", "DMG" (all DMG) and "<Element> DMG" (e.g. "Fire DMG").
+"ER%", "ER", "Sheer F.", "Sheer DMG", "Lac. DMG", "Sharp DMG", "DMG" (all DMG), "<Element> DMG" (e.g. "Fire DMG"),
+"RES PEN" (all-attribute RES Penetration) and "<Element> RES PEN" (e.g. "Fire RES PEN").
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ LABELS = {
     "Automatic Adrenaline Accumulation": "Auto Adren.", "Max Sharpness": "Max Sharp.", "Max Adrenaline": "Max Adren.",
     "Sharpness Generation Rate": "Sharp. Gen.", "Adrenaline Generation Rate": "Adren. Gen.",
     "Physical DMG": "Phys. DMG", "Electric DMG": "Elec. DMG",
+    "All-Attribute RES PEN": "All RES PEN", "Physical RES PEN": "Phys. RES PEN", "Electric RES PEN": "Elec. RES PEN",
 }
 
 
@@ -59,7 +61,8 @@ def label(name: str) -> str:
 # --- Reading the effect texts --------------------------------------------------------------------------------------
 
 STAT = re.compile(
-    r"(?:(?P<sheer_el>Physical|Fire|Ice|Electric|Ether|Wind) Sheer DMG|Sheer DMG|Sheer Force|Laceration DMG"
+    r"(?:(?P<pen_el>Physical|Fire|Ice|Electric|Ether|Wind|All-Attribute) (?:DMG )?RES (?:PEN|Penetration)\b|\bRES (?:PEN|Penetration)\b"
+    r"|(?P<sheer_el>Physical|Fire|Ice|Electric|Ether|Wind) Sheer DMG|Sheer DMG|Sheer Force|Laceration DMG"
     r"|(?P<sharp_el>Physical|Fire|Ice|Electric|Ether|Wind) Sharp DMG|Sharp DMG"
     r"|(?P<el>Physical|Fire|Ice|Electric|Ether|Wind) DMG(?! RES| taken| Multiplier| received)"
     r"|CRIT Rate|CRIT DMG|Anomaly Proficiency|Anomaly Mastery|PEN Ratio|\bPEN\b|Energy Regen\b(?! Rate)"
@@ -71,6 +74,13 @@ GAIN = re.compile(r"\bgains? (?:an? )?(?:additional |extra )?(\d+(?:\.\d+)?)% (?
                   r"(ATK|Max HP|HP|DEF|CRIT Rate|CRIT DMG|DMG|Impact)\b")
 GAIN_MORE = re.compile(r"^ and (\d+(?:\.\d+)?)% (?:increased |additional |more )?(ATK|Max HP|HP|DEF|CRIT Rate|CRIT DMG|DMG|Impact)\b")
 DEAL = re.compile(r"\bdeals? (?:an? )?(?:additional )?(\d+(?:\.\d+)?)% (?:increased|more|additional) DMG\b(?! to| against)")
+# RES Penetration as the effect texts write it: "their DMG ignores 15% of the target's Fire DMG RES", "ignore 18% of
+# enemy All-Attribute DMG RES", "15% of the target's All-Attribute DMG RES is ignored". Reducing the enemy's RES is a
+# debuff on the enemy, not the agent's stat, and is left out.
+RES_EL = r"(Physical|Fire|Ice|Electric|Ether|Wind|All-Attribute) DMG RES\b"
+OWNER = r"(?:(?:the |a |an )?(?:[\w&' -]+?'s?|enem(?:y|ies)'?s?|targets?'?) )?"
+IGNORE = re.compile(rf"\bignor(?:e|es|ing)\s+(?:an? (?:additional|extra|further) )?(\d+(?:\.\d+)?)% (?:of )?{OWNER}{RES_EL}")
+IGNORED = re.compile(rf"(\d+(?:\.\d+)?)% of {OWNER}{RES_EL} (?:is|are) ignored")
 VERB = re.compile(r"\b(?:increases?|increased|increasing|raises?|boosts?|grants?|gains?|and)\b|[,;]")
 REDUCE = re.compile(r"\b(?:reduc|decreas|lower)\w*", re.I)
 # What makes a mention not the agent's own stat: one skill's or one effect's DMG, an enemy, another agent
@@ -108,6 +118,10 @@ def _key(match: re.Match, unit: str | None) -> tuple[str, str | None] | None:
     """The buff key for a stat mention and the element it is limited to."""
     text = match.group(0)
     pct = unit == "%"
+    if match.group("pen_el"):  # "Fire RES PEN increases by 10%"
+        return ("RES PEN" if match.group("pen_el") == "All-Attribute" else f"{match.group('pen_el')} RES PEN"), None
+    if text.startswith("RES"):
+        return "RES PEN", None
     if match.group("sheer_el"):
         return "Sheer DMG", match.group("sheer_el")
     if match.group("sharp_el"):  # "Fire Sharp DMG": Armorers' Sharp DMG, for a Fire agent only
@@ -179,6 +193,30 @@ def _own(sentence: str, at: int, prefix: str, tail: str) -> bool:
     return True
 
 
+def _res_pen(sentence: str) -> list[tuple[str, float, str | None]]:
+    """RES Penetration in one sentence: "ignores 15% of the target's Fire DMG RES" when it is the agent's (or the
+    squad's) DMG that ignores it, not one skill's: "the equipper's Chain Attack and Ultimate ignore ..." is left out."""
+    out = []
+    for pattern in (IGNORE, IGNORED):
+        for match in pattern.finditer(sentence):
+            clauses = re.split(r"[,;]", sentence[:match.start()])
+            # the clause's subject: "their DMG", "Harumasa will", "all squad members' DMG", "... causes X's DMG to"
+            subject = re.split(r"\b(?:allows?|causes?|causing|enables?)\b", clauses[-1])[-1]
+            subject = re.sub(r"^\s*(?:and|while|then)\b", "", subject).strip()
+            previous = clauses[-2] if len(clauses) > 1 else ""
+            if re.search(r"\b(?:to )?deals? (?:additional )?DMG\b", previous):
+                continue  # "When Dreamer's Nursery Rhyme deals additional DMG, ignore ...": that hit's DMG
+            if pattern is IGNORED:  # "..., and 15% of the target's RES is ignored": the clause before says whose
+                subject = previous
+            subject = re.sub(r"\b(?:dealt )?by (?:skills|attacks)\b", "", subject)
+            if (re.search(rf"{SKILL}|\bother\b|another|Vanguard|\bdeals?\b", subject, re.I) or re.fullmatch(r"(?:it|this|that)\b.*", subject)
+                    or re.search(r"\b(?!(?:All|The|Their|Her|His)\b)[A-Z]\w* DMG\b", subject)):  # "Corrode Bone DMG", "Burn DMG"
+                continue
+            element = match.group(2)
+            out.append(("RES PEN" if element == "All-Attribute" else f"{element} RES PEN", _number(match.group(1)), None))
+    return out
+
+
 @functools.lru_cache(maxsize=4096)
 def parse(text: str) -> tuple[Buff, ...]:
     """The stat buffs in one effect text, every condition met and at full stacks."""
@@ -226,6 +264,7 @@ def parse(text: str) -> tuple[Buff, ...]:
                 key = _key(mention, unit)
                 if key:
                     found.append((key[0], amount, key[1]))
+        found += _res_pen(sentence)
         for pattern in (GAIN, DEAL):
             for match in pattern.finditer(sentence):
                 head = sentence[:match.start()]
@@ -321,6 +360,8 @@ def totals(texts: dict, ctx: dict, initial: dict[str, float]) -> dict[str, float
                 continue
             if buff.key.endswith(" DMG") and buff.key.split(" ")[0] in ELEMENTS and buff.key != f"{ctx.get('element')} DMG":
                 continue  # another element's DMG
+            if buff.key.endswith(" RES PEN") and buff.key != f"{ctx.get('element')} RES PEN":
+                continue  # another element's RES PEN
             by_source[source][buff.key] += buff.value
     out: dict[str, float] = defaultdict(float)
     for source in text_of:
@@ -352,7 +393,7 @@ def _format(value: float, like: str) -> str:
 
 PCT_OF_INITIAL = {"HP": "HP%", "ATK": "ATK%", "DEF": "DEF%", "Impact": "Impact%", "AM": "AM%", "ER": "ER%"}
 ADDED = {"CR": "CR", "CDMG": "CDMG", "PEN%": "PEN%", "AP": "AP", "PEN": "PEN", "Sheer DMG": "Sheer DMG",
-         "Lac. DMG": "Lac. DMG", "Sharp DMG": "Sharp DMG"}
+         "Lac. DMG": "Lac. DMG", "Sharp DMG": "Sharp DMG", "All RES PEN": "RES PEN"}
 
 
 def apply(build, texts: dict):
@@ -389,6 +430,8 @@ def apply(build, texts: dict):
             buffed[key] = value + buffs.get(ADDED[key], 0)
         elif key == elem_label:
             buffed[key] = value + buffs.get(element_dmg, 0) + buffs.get("DMG", 0)
+        elif key == label(f"{ctx.get('element')} RES PEN"):
+            buffed[key] = value + buffs.get(f"{ctx.get('element')} RES PEN", 0)
     if "Sheer F." in initial:  # Rupture: Sheer Force is 30% of ATK and 10% of Max HP
         buffed["Sheer F."] = (initial["Sheer F."] + 0.3 * (buffed.get("ATK", 0) - initial.get("ATK", 0))
                               + 0.1 * (buffed.get("HP", 0) - initial.get("HP", 0)) + buffs.get("Sheer F.", 0))

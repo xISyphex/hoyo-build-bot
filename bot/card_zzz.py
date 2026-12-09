@@ -388,26 +388,49 @@ DIM_VALUE = (138, 134, 156)
 INITIAL = (112, 108, 130)  # the initial value beside a buffed one
 
 
-# Armorer, Rupture and Attack agents don't use Anomaly Proficiency or Mastery: their rows are left out (Syphex), an
-# Armorer's making room for Sharp DMG
-ANOMALY_ROWS = {"AP", "AM"}
-NO_ANOMALY = {"Armorer", "Rupture", "Attack"}
+# Rows a specialty doesn't use, left out (Syphex): Armorer, Rupture and Attack agents don't use Anomaly Proficiency or
+# Mastery (an Armorer's making room for Sharp DMG), Anomaly agents don't use DEF or Impact, Attack agents DEF
+DROPPED_ROWS = {
+    "Armorer": {"AP", "AM", "ATK"},
+    "Rupture": {"AP", "AM"},
+    "Attack": {"AP", "AM", "DEF"},
+    "Anomaly": {"DEF", "Impact"},
+}
+
+
+LABEL_X, LABEL_GAP = 32, 6  # the readout's names: from the screen's left edge, and the least room before a value
+
+
+def _row_rank(key: str) -> int:
+    """Where a panel row goes: every other stat first, then the DMG% bonuses, then All RES PEN, the element's RES PEN
+    last (Syphex)."""
+    if key == "All RES PEN":
+        return 2
+    if key.endswith("RES PEN"):
+        return 3
+    if key.endswith(" DMG"):  # element, Sheer, Lac. and Sharp DMG; CRIT DMG is "CDMG"
+        return 1
+    return 0
 
 
 def panel_rows(build: CharacterBuild, wanted=None) -> list:
-    """The panel's stats: zero ones left out unless a buff lifts them (an Armorer's Sharp DMG always shows), and AP
-    and AM left out for Armorer, Rupture and Attack agents, except a stat the agent counts as effective (Miyabi's AP)."""
+    """The panel's stats: zero ones left out unless a buff lifts them (an Armorer's Sharp DMG and the two RES PEN rows
+    always show, dim at 0%), and the rows the agent's specialty doesn't use left out (DROPPED_ROWS), except a stat the
+    agent counts as effective (Miyabi's AP). The rest keep their order, the DMG% bonuses and the RES PEN rows moved to the
+    bottom."""
     specialty = (build.calc or {}).get("specialty")
     armorer = specialty == "Armorer"
+    dropped = DROPPED_ROWS.get(specialty, set())
     keep = {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
     rows = []
     for s in build.stats:
         key = zb.label(_name(s))
-        if specialty in NO_ANOMALY and key in ANOMALY_ROWS and key not in keep:
+        if key in dropped and key not in keep:
             continue
-        if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed)) or (armorer and key == "Sharp DMG"):
+        always = (armorer and key == "Sharp DMG") or key.endswith("RES PEN")  # asked for even at 0% (Syphex)
+        if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed)) or always:
             rows.append(s)
-    return rows
+    return sorted(rows, key=lambda s: _row_rank(zb.label(_name(s))))
 
 
 def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> None:
@@ -430,8 +453,8 @@ def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> N
     relevant |= {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
     top = sy0 + 31
     step = min(34, (sy1 - 4 - top) / max(len(stats), 1))
-    value_font = f.sub if step >= 24 else f.small
-    init_font = f.label if step >= 24 else f.tiny
+    value_font = f.sub if step >= 22 else f.small
+    init_font = f.label if step >= 22 else f.tiny
     # the columns: buffed values right-aligned at the edge, initial values right-aligned before a chevron
     changed = [s for s in stats if s.buffed]
     buffed_w = max((draw.textlength(s.buffed, font=value_font) for s in changed), default=0)
@@ -453,13 +476,13 @@ def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> N
         if s.buffed:
             draw.text((init_x, mid), s.value, font=init_font, fill=INITIAL, anchor="rm")
             draw.text((arrow_x, mid), "\u203a", font=init_font, fill=INITIAL, anchor="mm")
-            room = init_x - draw.textlength(s.value, font=init_font) - 8 - (sx0 + 34)
+            room = init_x - draw.textlength(s.value, font=init_font) - LABEL_GAP - (sx0 + LABEL_X)
         else:
-            room = value_x - draw.textlength(shown, font=value_font) - 8 - (sx0 + 34)
+            room = value_x - draw.textlength(shown, font=value_font) - LABEL_GAP - (sx0 + LABEL_X)
         draw.text((value_x, mid), shown, font=value_font, fill=(AMBER if good else light) if s.buffed else (AMBER if good else DIM_VALUE),
                   anchor="rm")
         label_font = next((fn for fn in (f.label, f.tiny) if draw.textlength(name.upper(), font=fn) <= room), f.tiny)
-        draw.text((sx0 + 34, mid), base._fit_text(draw, name.upper(), label_font, room), font=label_font,
+        draw.text((sx0 + LABEL_X, mid), base._fit_text(draw, name.upper(), label_font, room), font=label_font,
                   fill=AMBER if good else DIM_NAME, anchor="lm")
 
 

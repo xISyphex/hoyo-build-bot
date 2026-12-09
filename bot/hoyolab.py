@@ -318,6 +318,10 @@ def zzz_build(assets: Assets, agent) -> CharacterBuild:
         # HoYoLAB may not list it (it is 0% on the agent screen): after Laceration DMG, as the showcase's cards have it
         at = next((i + 1 for i, st in enumerate(stats) if st.name.startswith("Laceration")), len(stats))
         stats.insert(at, Stat(zz.SHARP_DMG, "0.0%"))
+    if stats and not any("RES PEN" in st.name for st in stats):
+        # nor RES PEN (no property for it): after PEN, as the showcase's cards have it
+        at = next((i + 1 for i, st in enumerate(stats) if st.name == "PEN"), len(stats))
+        stats[at:at] = zz.res_pen_rows(zz.dmg_element(assets.data["zzz_avatars"].get(str(agent.id), {})))
     talents = []
     for label in [label for _, label in zz.SKILLS]:
         skill = next((s for s in agent.skills if ZZZ_SKILLS.get(int(s.type)) == label), None)
