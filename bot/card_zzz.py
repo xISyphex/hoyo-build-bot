@@ -394,9 +394,13 @@ ANOMALY_ROWS = {"AP", "AM"}
 NO_ANOMALY = {"Armorer", "Rupture", "Attack"}
 
 
+LABEL_X, LABEL_GAP = 32, 6  # the readout's names: from the screen's left edge, and the least room before a value
+
+
 def panel_rows(build: CharacterBuild, wanted=None) -> list:
-    """The panel's stats: zero ones left out unless a buff lifts them (an Armorer's Sharp DMG always shows), and AP
-    and AM left out for Armorer, Rupture and Attack agents, except a stat the agent counts as effective (Miyabi's AP)."""
+    """The panel's stats: zero ones left out unless a buff lifts them (an Armorer's Sharp DMG and the two RES PEN rows
+    always show, dim at 0%), and AP and AM left out for Armorer, Rupture and Attack agents, except a stat the agent
+    counts as effective (Miyabi's AP)."""
     specialty = (build.calc or {}).get("specialty")
     armorer = specialty == "Armorer"
     keep = {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
@@ -405,7 +409,8 @@ def panel_rows(build: CharacterBuild, wanted=None) -> list:
         key = zb.label(_name(s))
         if specialty in NO_ANOMALY and key in ANOMALY_ROWS and key not in keep:
             continue
-        if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed)) or (armorer and key == "Sharp DMG"):
+        always = (armorer and key == "Sharp DMG") or key.endswith("RES PEN")  # asked for even at 0% (Syphex)
+        if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed)) or always:
             rows.append(s)
     return rows
 
@@ -430,8 +435,8 @@ def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> N
     relevant |= {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
     top = sy0 + 31
     step = min(34, (sy1 - 4 - top) / max(len(stats), 1))
-    value_font = f.sub if step >= 24 else f.small
-    init_font = f.label if step >= 24 else f.tiny
+    value_font = f.sub if step >= 22 else f.small
+    init_font = f.label if step >= 22 else f.tiny
     # the columns: buffed values right-aligned at the edge, initial values right-aligned before a chevron
     changed = [s for s in stats if s.buffed]
     buffed_w = max((draw.textlength(s.buffed, font=value_font) for s in changed), default=0)
@@ -453,13 +458,13 @@ def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> N
         if s.buffed:
             draw.text((init_x, mid), s.value, font=init_font, fill=INITIAL, anchor="rm")
             draw.text((arrow_x, mid), "\u203a", font=init_font, fill=INITIAL, anchor="mm")
-            room = init_x - draw.textlength(s.value, font=init_font) - 8 - (sx0 + 34)
+            room = init_x - draw.textlength(s.value, font=init_font) - LABEL_GAP - (sx0 + LABEL_X)
         else:
-            room = value_x - draw.textlength(shown, font=value_font) - 8 - (sx0 + 34)
+            room = value_x - draw.textlength(shown, font=value_font) - LABEL_GAP - (sx0 + LABEL_X)
         draw.text((value_x, mid), shown, font=value_font, fill=(AMBER if good else light) if s.buffed else (AMBER if good else DIM_VALUE),
                   anchor="rm")
         label_font = next((fn for fn in (f.label, f.tiny) if draw.textlength(name.upper(), font=fn) <= room), f.tiny)
-        draw.text((sx0 + 34, mid), base._fit_text(draw, name.upper(), label_font, room), font=label_font,
+        draw.text((sx0 + LABEL_X, mid), base._fit_text(draw, name.upper(), label_font, room), font=label_font,
                   fill=AMBER if good else DIM_NAME, anchor="lm")
 
 

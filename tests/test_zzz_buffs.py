@@ -67,7 +67,9 @@ class LabelTest(unittest.TestCase):
         cases = {"Fire DMG Bonus": "Fire DMG", "Physical DMG Bonus": "Phys. DMG", "CRIT Rate": "CR",
                  "CRIT DMG": "CDMG", "PEN Ratio": "PEN%", "Energy Regen": "ER", "Anomaly Proficiency": "AP",
                  "Laceration DMG": "Lac. DMG", "Automatic Sharpness Accumulation": "Auto Sharp.", "Sheer Force": "Sheer F.",
-                 "Automatic Adrenaline Accumulation": "Auto Adren.", "Sheer DMG Bonus": "Sheer DMG"}
+                 "Automatic Adrenaline Accumulation": "Auto Adren.", "Sheer DMG Bonus": "Sheer DMG",
+                 "All-Attribute RES PEN": "All RES PEN", "Fire RES PEN": "Fire RES PEN", "Physical RES PEN": "Phys. RES PEN",
+                 "Electric RES PEN": "Elec. RES PEN"}
         for name, short in cases.items():
             self.assertEqual(zb.label(name), short)
 
@@ -76,13 +78,18 @@ class LabelTest(unittest.TestCase):
         card_zzz.FONTS = card_zzz.FONTS or card_zzz.Fonts()
         draw = ImageDraw.Draw(Image.new("RGB", (4, 4)))
         f = card_zzz.FONTS
-        two = 272 - 10 - draw.textlength("224.4%", font=f.sub) - 18 - draw.textlength("184.4%", font=f.label) - 8 - 34
-        one = 272 - 10 - draw.textlength("1.50", font=f.sub) - 8 - 34
-        for name in [n for n, _ in zenless.GROUPS.values()] + [zenless.SHARP_DMG]:
+        gap, x = card_zzz.LABEL_GAP, card_zzz.LABEL_X
+        two = 272 - 10 - draw.textlength("224.4%", font=f.sub) - 18 - draw.textlength("184.4%", font=f.label) - gap - x
+        one = 272 - 10 - draw.textlength("1.50", font=f.sub) - gap - x
+        # RES PEN rows start at 0.0% (no property), beside the widest buffed value up to 399.9%
+        widest = max(draw.textlength(f"{v / 10:.1f}%", font=f.sub) for v in range(1000, 4000))
+        res = 272 - 10 - widest - 18 - draw.textlength("0.0%", font=f.label) - gap - x
+        res_pen = [s.name for e in zb.ELEMENTS for s in zenless.res_pen_rows(e)]
+        for name in [n for n, _ in zenless.GROUPS.values()] + [zenless.SHARP_DMG] + res_pen:
             with self.subTest(name=name):
                 text = zb.label(name).upper()
                 # stats no buff changes (Sharpness, Adrenaline) only ever show one value
-                room = one if "Accumulation" in name else two
+                room = one if "Accumulation" in name else res if "RES PEN" in name else two
                 self.assertFalse(text.endswith("…"))
                 self.assertLessEqual(draw.textlength(text, font=f.tiny), room, text)
 
@@ -160,6 +167,55 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(self.keys("Her ATK increases by 20%, and other squad members' ATK increases by 15% for 50s."), {("ATK%", 20)})
         self.assertEqual(self.keys("All units' CRIT Rate against the struck enemy increases by 12% for 12s."), set())
         self.assertEqual(self.keys("When attacked, reduces the attacker's DMG by 6% for 12s."), set())
+
+
+class ResPenTest(unittest.TestCase):
+    def keys(self, text):
+        return {(b.key, b.value) for b in zb.parse(text)}
+
+    def test_ignoring_res_is_res_pen(self):
+        self.assertEqual(self.keys("The equipper's DMG ignores 20% of the target's Physical DMG RES."), {("Physical RES PEN", 20)})
+        self.assertEqual(self.keys("The equipper's Impact increases by 30, and their DMG ignore 15% of the target's Fire DMG "
+                                   "RES."), {("Impact", 30), ("Fire RES PEN", 15)})
+        self.assertEqual(self.keys("When the equipper's Basic Attack hits an enemy, their ATK increases by 10%, and their DMG "
+                                   "ignores 15% of the target's Wind DMG RES for 16s."), {("ATK%", 10), ("Wind RES PEN", 15)})
+        self.assertEqual(self.keys("At 2 stacks of Battle Edge, the equipper gains Bonechill: Their DMG ignores 20% of the "
+                                   "target's Ice DMG RES."), {("Ice RES PEN", 20)})
+        # all-attribute, the squad's own included
+        self.assertEqual(self.keys("When Zhao switches out of being the active character, all squad members' DMG ignores 15% "
+                                   "of the target's All-Attribute DMG RES for 50s."), {("RES PEN", 15)})
+        self.assertEqual(self.keys("Phoenix ignores 15% of the targets' All-Attribute DMG RES."), {("RES PEN", 15)})
+        self.assertEqual(self.keys("Hitting an enemy with an EX Special Attack causes Starlight - Billy's DMG to ignore 18% "
+                                   "Physical DMG RES for 45s."), {("Physical RES PEN", 18)})
+        # Sunbringer M1: "DMG dealt by skills" is all of hers
+        self.assertEqual(self.keys("Sunbringer's Gash Buildup Rate increases by 10%, and DMG dealt by skills ignores 15% of the "
+                                   "enemy's Fire DMG RES."), {("Fire RES PEN", 15)})
+
+    def test_written_as_res_pen(self):
+        self.assertEqual(self.keys("Fire RES PEN increases by 10%."), {("Fire RES PEN", 10)})
+        self.assertEqual(self.keys("The equipper's All-Attribute RES PEN increases by 8%."), {("RES PEN", 8)})
+        self.assertEqual(self.keys("All squad members' RES PEN increases by 5%."), {("RES PEN", 5)})
+
+    def test_one_skills_or_debuffs_are_left_out(self):
+        for text in (
+            "Each stack of Heartstring allows the equipper's Chain Attack and Ultimate to ignore 12.5% of the target's Fire DMG "
+            "RES, stacking up to 2 times and lasting 30s.",
+            "Yidhari's Basic Attacks and EX Special Attacks ignore 20% of targets' Ice DMG RES.",
+            "When an Ultimate or EX Special Attack deals DMG, it ignores 15% of the target's Ether DMG RES.",
+            "Corrode Bone DMG ignores 10% of the target's Electric DMG RES.",
+            "DMG dealt by Kafka's Lightning Surge ignores 15% of the target's All-Attribute DMG RES.",
+            "When Dreamer's Nursery Rhyme deals additional DMG, ignore 18% of enemy All-Attribute DMG RES.",
+            "When squad members deal Windswept DMG, 20% of the target's Wind DMG RES is ignored.",
+            "The benefits of Abloom from Anomaly Proficiency are raised to 130% of the original value, and 15% of the "
+            "target's All-Attribute DMG RES is ignored.",
+            "When Fire Suppression is triggered, 1 stack of Charge is consumed, causing the current move to ignore 25% of the "
+            "target's Fire DMG RES.",
+            # lowering the enemy's RES is a debuff, not the agent's stat
+            "When Astra Yao's attack hits an enemy, the target's All-Attribute DMG RES is reduced by 6%.",
+            "When an enemy is hit, reduce the target's Fire DMG RES by 10%.",
+        ):
+            with self.subTest(text=text[:40]):
+                self.assertEqual({k for k, _ in self.keys(text) if "RES" in k}, set())
 
 
 class ApplyTest(unittest.TestCase):
@@ -256,6 +312,53 @@ class ApplyTest(unittest.TestCase):
         yixuan.calc = {**yixuan.calc, "sets": {"33100": 4}}  # as if she wore Yunkui Tales
         rows = _rows(zb.apply(yixuan, TEXTS))
         self.assertEqual(rows["Sheer DMG"], ("0.0%", "10.0%"))  # a row of its own, from 0%
+
+    def test_res_pen_rows(self):
+        # no property on Enka: both rows at 0%, after PEN, the agent's own element only
+        build = zenless.parse_character(self.assets, _sunbringer(mindscape=0))
+        names = [s.name for s in build.stats]
+        self.assertEqual(names[names.index("PEN") + 1:names.index("PEN") + 3], ["All-Attribute RES PEN", "Fire RES PEN"])
+        self.assertEqual(sum("RES PEN" in n for n in names), 2)
+        rows = _rows(zb.apply(build, TEXTS))
+        self.assertEqual((rows["All RES PEN"], rows["Fire RES PEN"]), (("0.0%", None), ("0.0%", None)))
+        shown = [zb.label(s.name) for s in card_zzz.panel_rows(zb.apply(build, TEXTS))]
+        self.assertIn("All RES PEN", shown)  # always shown, dim at 0%
+        self.assertIn("Fire RES PEN", shown)
+        # buffs that raise them: her M1, an all-attribute one, and another element's (left out)
+        texts = dict(TEXTS, agents={"1601": {"passive": {}, "mindscapes": {
+            "1": "Sunbringer's Gash Buildup Rate increases by 10%, and DMG dealt by skills ignores 15% of the enemy's Fire DMG RES.",
+            "2": "When Sunbringer attacks, all squad members' DMG ignores 10% of the target's All-Attribute DMG RES.",
+            "3": "The equipper's DMG ignores 20% of the target's Physical DMG RES."}}})
+        rows = _rows(zb.apply(zenless.parse_character(self.assets, _sunbringer(mindscape=3)), texts))
+        self.assertEqual(rows["Fire RES PEN"], ("0.0%", "15.0%"))
+        self.assertEqual(rows["All RES PEN"], ("0.0%", "10.0%"))
+        self.assertNotIn("Phys. RES PEN", rows)
+
+    def test_most_rows_fit_without_cutting(self):
+        # An Anomaly agent keeps AP and AM: with PEN Ratio, Energy Regen, element DMG and both RES PEN rows, plus one
+        # more, every name and value fits in the panel, nothing cut with "..."
+        from bot import card as base
+        build = zb.apply(zenless.parse_character(self.assets, _sunbringer(mindscape=6)), TEXTS)
+        build.calc = {**build.calc, "specialty": "Anomaly"}
+        extra = [zenless.Stat("PEN Ratio", "24.0%"), zenless.Stat("Energy Regen", "1.20"), zenless.Stat("Anomaly Mastery", "150"),
+                 zenless.Stat("Anomaly Proficiency", "420")]
+        build.stats = [s for s in build.stats if zb.label(s.name) not in ("PEN%", "ER", "AM", "AP")] + extra
+        self.assertGreaterEqual(len(card_zzz.panel_rows(build)), 16)
+        cut = []
+        real = base._fit_text
+
+        def fit(draw, text, font, width):
+            out = real(draw, text, font, width)
+            if out != text:
+                cut.append(text)
+            return out
+
+        base._fit_text = fit
+        try:
+            draw_card(build, {}, "1300003409", {"CRIT Rate", "CRIT DMG", "DEF%"})
+        finally:
+            base._fit_text = real
+        self.assertEqual(cut, [])
 
     def test_no_texts_changes_nothing(self):
         build = zenless.parse_character(self.assets, _sunbringer())

@@ -60,6 +60,17 @@ GROUPS = {
 # so it is 0% on the agent screen and only combat buffs raise it (their signature W-Engines' "Fire Sharp DMG increases
 # by 10%"). The panel shows it in place of Anomaly Proficiency and Mastery, which Armorers don't use (Syphex).
 SHARP_DMG = "Sharp DMG Bonus"
+# RES Penetration ("ignores X% of the target's Fire DMG RES"): no property of its own either (Enka's property list and
+# HoYoLAB's agent properties have none), so it is 0% on the agent screen and only combat buffs raise it. The panel
+# shows the all-attribute one and the agent's own element's after PEN (Syphex).
+ALL_RES_PEN = "All-Attribute RES PEN"
+
+
+def res_pen_rows(element: str | None) -> list[Stat]:
+    """The two RES PEN rows: all-attribute and the agent's element ("Fire RES PEN"), both 0% before combat."""
+    return [Stat(ALL_RES_PEN, "0.0%")] + ([Stat(f"{element} RES PEN", "0.0%")] if element else [])
+
+
 # the DMG Bonus stat group of each element type (Frost is Ice, Auric Ink is Ether, Genesis Flare is Fire)
 ELEMENT_DMG = {"Physics": 315, "Fire": 316, "Ice": 317, "Elec": 318, "Ether": 319, "Wind": 323, "FireFrost": 317,
                "AuricEther": 319, "GenesisFlare": 316}
@@ -290,6 +301,8 @@ def parse_character(assets: Assets, info: dict) -> CharacterBuild:
             stats.append(Stat(label, fmt_int(math.floor(total))))
         if group == 213 and meta.get("ProfessionType") == "Armorer":
             stats.append(Stat(SHARP_DMG, "0.0%"))
+        if group == 232:
+            stats += res_pen_rows(dmg_element(meta))
 
     levels = _skill_levels(info.get("SkillLevelList"))
     bonus = 4 if mindscape >= 5 else 2 if mindscape >= 3 else 0
