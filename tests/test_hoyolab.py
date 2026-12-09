@@ -228,6 +228,20 @@ class HoyolabBuildTest(unittest.TestCase):
         self.assertEqual([(s.name, s.value) for s in build.weapon.stats], [("ATK", "713"), ("CRIT Rate", "24.0%")])
         self.assertEqual([(t.name, t.value) for t in build.talents], [("Basic", "12"), ("Core", "F")])
 
+    def test_zzz_armorer_gets_sharp_dmg(self):
+        # HoYoLAB's list may leave Sharp DMG out (it is 0% on the agent screen): an Armorer gets it after Laceration DMG
+        props = [*ZZZ["properties"], _zzz_prop(213, "Laceration DMG", "", "150.0%"),
+                 _zzz_prop(324, "Automatic Sharpness Accumulation", "", "1.50")]
+        sunbringer = {**ZZZ, "id": 1601, "name_mi18n": "Sunbringer", "full_name_mi18n": "Sunbringer", "avatar_profession": 7,
+                      "properties": props}
+        names = [s.name for s in zzz_build(self.assets, genshin.models.ZZZFullAgent(**sunbringer)).stats]
+        self.assertEqual(names[-3:], ["Laceration DMG", "Sharp DMG Bonus", "Automatic Sharpness Accumulation"])
+        # one HoYoLAB sends is kept as it is, and Ellen gets none
+        sent = {**sunbringer, "properties": [*props, _zzz_prop(326, "Sharp DMG Bonus", "", "5.0%")]}
+        stats = {s.name: s.value for s in zzz_build(self.assets, genshin.models.ZZZFullAgent(**sent)).stats}
+        self.assertEqual(stats["Sharp DMG Bonus"], "5.0%")
+        self.assertNotIn("Sharp DMG Bonus", [s.name for s in zzz_build(self.assets, genshin.models.ZZZFullAgent(**ZZZ)).stats])
+
     def test_zzz_agents_can_swap_gear(self):
         """HoYoLAB's agents are rebuilt as showcase entries, so gear_from works with them in both directions."""
         from bot import borrow

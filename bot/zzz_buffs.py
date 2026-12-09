@@ -14,7 +14,7 @@ FIXES corrects what the reader gets wrong. In combat a percent buff multiplies t
 combat ATK = initial ATK x (1 + ATK%) + flat ATK).
 
 Keys: "ATK%", "ATK", "HP%", "HP", "DEF%", "DEF", "Impact%", "Impact", "CR", "CDMG", "AP", "AM", "AM%", "PEN%", "PEN",
-"ER%", "ER", "SF", "Sheer DMG", "Lac. DMG", "DMG" (all DMG) and "<Element> DMG" (e.g. "Fire DMG").
+"ER%", "ER", "Sheer F.", "Sheer DMG", "Lac. DMG", "Sharp DMG", "DMG" (all DMG) and "<Element> DMG" (e.g. "Fire DMG").
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ SPECIALTIES = ("Attack", "Stun", "Anomaly", "Support", "Defense", "Rupture", "Ar
 LABELS = {
     "HP": "HP", "Max HP": "HP", "ATK": "ATK", "DEF": "DEF", "Impact": "Impact", "CRIT Rate": "CR", "CRIT DMG": "CDMG",
     "Anomaly Proficiency": "AP", "AP": "AP", "Anomaly Mastery": "AM", "AM": "AM", "PEN Ratio": "PEN%", "PEN": "PEN",
-    "Energy Regen": "ER", "Energy Regen Rate": "ER", "Energy Generation Rate": "Energy Gen.", "Sheer Force": "SF",
-    "Sheer DMG": "Sheer DMG", "Laceration DMG": "Lac. DMG", "Automatic Sharpness Accumulation": "Auto Sharp.",
+    "Energy Regen": "ER", "Energy Regen Rate": "ER", "Energy Generation Rate": "Energy Gen.", "Sheer Force": "Sheer F.",
+    "Sheer DMG": "Sheer DMG", "Laceration DMG": "Lac. DMG", "Sharp DMG": "Sharp DMG", "Automatic Sharpness Accumulation": "Auto Sharp.",
     "Automatic Adrenaline Accumulation": "Auto Adren.", "Max Sharpness": "Max Sharp.", "Max Adrenaline": "Max Adren.",
     "Sharpness Generation Rate": "Sharp. Gen.", "Adrenaline Generation Rate": "Adren. Gen.",
     "Physical DMG": "Phys. DMG", "Electric DMG": "Elec. DMG",
@@ -60,6 +60,7 @@ def label(name: str) -> str:
 
 STAT = re.compile(
     r"(?:(?P<sheer_el>Physical|Fire|Ice|Electric|Ether|Wind) Sheer DMG|Sheer DMG|Sheer Force|Laceration DMG"
+    r"|(?P<sharp_el>Physical|Fire|Ice|Electric|Ether|Wind) Sharp DMG|Sharp DMG"
     r"|(?P<el>Physical|Fire|Ice|Electric|Ether|Wind) DMG(?! RES| taken| Multiplier| received)"
     r"|CRIT Rate|CRIT DMG|Anomaly Proficiency|Anomaly Mastery|PEN Ratio|\bPEN\b|Energy Regen\b(?! Rate)"
     r"|\bImpact\b|(?:Max )?\bHP\b(?! [Rr]ecovery| [Rr]estor)|\bATK\b|\bDEF\b|\bDMG\b(?! RES| taken| Multiplier| received| ratio))"
@@ -109,14 +110,16 @@ def _key(match: re.Match, unit: str | None) -> tuple[str, str | None] | None:
     pct = unit == "%"
     if match.group("sheer_el"):
         return "Sheer DMG", match.group("sheer_el")
+    if match.group("sharp_el"):  # "Fire Sharp DMG": Armorers' Sharp DMG, for a Fire agent only
+        return "Sharp DMG", match.group("sharp_el")
     if match.group("el"):
         return f"{match.group('el')} DMG", None
-    simple = {"Sheer DMG": "Sheer DMG", "Laceration DMG": "Lac. DMG", "CRIT Rate": "CR", "CRIT DMG": "CDMG",
+    simple = {"Sheer DMG": "Sheer DMG", "Laceration DMG": "Lac. DMG", "Sharp DMG": "Sharp DMG", "CRIT Rate": "CR", "CRIT DMG": "CDMG",
               "PEN Ratio": "PEN%", "DMG": "DMG"}
     if text in simple:
         return simple[text], None
     if text == "Sheer Force":
-        return "SF", None
+        return "Sheer F.", None
     if text == "Anomaly Proficiency":
         return "AP", None
     if text == "PEN":
@@ -349,7 +352,7 @@ def _format(value: float, like: str) -> str:
 
 PCT_OF_INITIAL = {"HP": "HP%", "ATK": "ATK%", "DEF": "DEF%", "Impact": "Impact%", "AM": "AM%", "ER": "ER%"}
 ADDED = {"CR": "CR", "CDMG": "CDMG", "PEN%": "PEN%", "AP": "AP", "PEN": "PEN", "Sheer DMG": "Sheer DMG",
-         "Lac. DMG": "Lac. DMG"}
+         "Lac. DMG": "Lac. DMG", "Sharp DMG": "Sharp DMG"}
 
 
 def apply(build, texts: dict):
@@ -366,12 +369,14 @@ def apply(build, texts: dict):
     buffs = totals(texts, ctx, initial)
     element_dmg = f"{ctx.get('element')} DMG"
     elem_label = label(element_dmg)
-    # rows the panel adds when a buff gives them something: the agent's element DMG, Sheer DMG, Laceration DMG
+    # rows the panel adds when a buff gives them something: the agent's element DMG, Sheer DMG, Laceration DMG,
+    # Sharp DMG
     extra = [(element_dmg, buffs.get(element_dmg, 0) + buffs.get("DMG", 0))]
     if ctx.get("specialty") == "Rupture":
         extra.append(("Sheer DMG", buffs.get("Sheer DMG", 0)))
     if ctx.get("specialty") == "Armorer":
         extra.append(("Laceration DMG", buffs.get("Lac. DMG", 0)))
+        extra.append(("Sharp DMG Bonus", buffs.get("Sharp DMG", 0)))
     for name, amount in extra:
         if amount and label(name) not in initial:
             stats.append(Stat(name, "0.0%"))
@@ -384,9 +389,9 @@ def apply(build, texts: dict):
             buffed[key] = value + buffs.get(ADDED[key], 0)
         elif key == elem_label:
             buffed[key] = value + buffs.get(element_dmg, 0) + buffs.get("DMG", 0)
-    if "SF" in initial:  # Rupture: Sheer Force is 30% of ATK and 10% of Max HP
-        buffed["SF"] = (initial["SF"] + 0.3 * (buffed.get("ATK", 0) - initial.get("ATK", 0))
-                        + 0.1 * (buffed.get("HP", 0) - initial.get("HP", 0)) + buffs.get("SF", 0))
+    if "Sheer F." in initial:  # Rupture: Sheer Force is 30% of ATK and 10% of Max HP
+        buffed["Sheer F."] = (initial["Sheer F."] + 0.3 * (buffed.get("ATK", 0) - initial.get("ATK", 0))
+                              + 0.1 * (buffed.get("HP", 0) - initial.get("HP", 0)) + buffs.get("Sheer F.", 0))
     for s in stats:
         key = label(s.name)
         if key in buffed:

@@ -56,6 +56,10 @@ GROUPS = {
     213: ("Laceration DMG", "pct"),
     324: ("Automatic Sharpness Accumulation", "regen"),
 }
+# Armorer agents' Sharp DMG Bonus: no property of its own (Enka's property list and Hakushin's agent stats have none),
+# so it is 0% on the agent screen and only combat buffs raise it (their signature W-Engines' "Fire Sharp DMG increases
+# by 10%"). The panel shows it in place of Anomaly Proficiency and Mastery, which Armorers don't use (Syphex).
+SHARP_DMG = "Sharp DMG Bonus"
 # the DMG Bonus stat group of each element type (Frost is Ice, Auric Ink is Ether, Genesis Flare is Fire)
 ELEMENT_DMG = {"Physics": 315, "Fire": 316, "Ice": 317, "Elec": 318, "Ether": 319, "Wind": 323, "FireFrost": 317,
                "AuricEther": 319, "GenesisFlare": 316}
@@ -151,7 +155,7 @@ def buff_context(assets: Assets, info: dict) -> dict:
     specialty = meta.get("ProfessionType")
     highlight = [GROUPS[int(p) // 100][0] for p in meta.get("HighlightProps", []) if int(p) // 100 in GROUPS]
     highlight += [f"{element} DMG Bonus"] if element else []
-    highlight += {"Rupture": ["Sheer Force", "Sheer DMG"], "Armorer": ["Laceration DMG"]}.get(specialty, [])
+    highlight += {"Rupture": ["Sheer Force", "Sheer DMG"], "Armorer": ["Laceration DMG", SHARP_DMG]}.get(specialty, [])
     return {"agent": avatar_id, "name": assets.zzz_text(meta.get("Name")), "core": int(info.get("CoreSkillEnhancement", 0)),
             "mindscape": int(info.get("TalentLevel", 0)), "weapon": str(weapon.get("Id")) if weapon else None,
             "refinement": int(weapon.get("UpgradeLevel", 1)) if weapon else 0, "sets": dict(sets),
@@ -284,6 +288,8 @@ def parse_character(assets: Assets, info: dict) -> CharacterBuild:
             stats.append(Stat(label, f"{total / 100:.2f}"))
         else:
             stats.append(Stat(label, fmt_int(math.floor(total))))
+        if group == 213 and meta.get("ProfessionType") == "Armorer":
+            stats.append(Stat(SHARP_DMG, "0.0%"))
 
     levels = _skill_levels(info.get("SkillLevelList"))
     bonus = 4 if mindscape >= 5 else 2 if mindscape >= 3 else 0

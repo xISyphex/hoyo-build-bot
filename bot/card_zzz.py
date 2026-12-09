@@ -388,9 +388,26 @@ DIM_VALUE = (138, 134, 156)
 INITIAL = (112, 108, 130)  # the initial value beside a buffed one
 
 
-def panel_rows(build: CharacterBuild) -> list:
-    """The panel's stats: zero ones left out unless a buff lifts them."""
-    return [s for s in build.stats if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed))]
+# Armorer, Rupture and Attack agents don't use Anomaly Proficiency or Mastery: their rows are left out (Syphex), an
+# Armorer's making room for Sharp DMG
+ANOMALY_ROWS = {"AP", "AM"}
+NO_ANOMALY = {"Armorer", "Rupture", "Attack"}
+
+
+def panel_rows(build: CharacterBuild, wanted=None) -> list:
+    """The panel's stats: zero ones left out unless a buff lifts them (an Armorer's Sharp DMG always shows), and AP
+    and AM left out for Armorer, Rupture and Attack agents, except a stat the agent counts as effective (Miyabi's AP)."""
+    specialty = (build.calc or {}).get("specialty")
+    armorer = specialty == "Armorer"
+    keep = {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
+    rows = []
+    for s in build.stats:
+        key = zb.label(_name(s))
+        if specialty in NO_ANOMALY and key in ANOMALY_ROWS and key not in keep:
+            continue
+        if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed)) or (armorer and key == "Sharp DMG"):
+            rows.append(s)
+    return rows
 
 
 def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> None:
@@ -408,7 +425,7 @@ def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> N
         base._spaced(draw, (hx, sy0 + 18), text, f.silk, color, 1.2, "ls")
         hx += draw.textlength(text, font=f.silk) + 1.2 * len(text)
     draw.line((sx0 + 12, sy0 + 25, sx1 - 12, sy0 + 25), fill=(50, 48, 64, 255), width=1)
-    stats = panel_rows(build)
+    stats = panel_rows(build, wanted)
     relevant = {zb.label(n) for n in (build.calc or {}).get("highlight", [])}
     relevant |= {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
     top = sy0 + 31
