@@ -10,6 +10,7 @@ class Stat:
     name: str
     value: str  # already formatted for display, e.g. "2,345" or "62.4%"
     rolls: int = 0  # gear substats only: times rolled, counting the first (0 = unknown)
+    buffed: str | None = None  # ZZZ panel stats: the value with combat buffs counted, when they change it (bot/zzz_buffs.py)
 
 
 @dataclass

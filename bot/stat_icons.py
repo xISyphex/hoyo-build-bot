@@ -10,6 +10,7 @@ SS = 4  # drawn this many times bigger, then shrunk for smooth edges
 
 # Stat name keywords -> icon, checked in order (so "CRIT DMG" wins over "DMG").
 KINDS = [
+    ("Sheer Force", "sword"), ("Sharpness", "bolt"), ("Adrenaline", "bolt"),
     ("CRIT Rate", "crosshair"), ("CRIT DMG", "burst"), ("HP", "heart"), ("ATK", "sword"),
     ("DEF", "shield"), ("SPD", "speed"), ("Energy", "bolt"), ("Break", "crack"), ("Impact", "crack"),
     ("EHR", "target"), ("Effect Hit", "target"), ("RES", "shield_dot"), ("Healing", "plus"),

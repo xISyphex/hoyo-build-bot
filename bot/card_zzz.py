@@ -1,5 +1,5 @@
 """The ZZZ build card as a retro dashboard: a CRT monitor with the agent, a VFD nameplate, the Mindscape screen,
-two dial gauges, a stat readout, the W-Engine module and six disc cartridges."""
+a stat readout, the W-Engine module, the build's scores and six disc cartridges."""
 from __future__ import annotations
 
 import functools
@@ -10,6 +10,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from . import card as base
 from . import record_icons
 from . import stat_icons
+from . import zzz_buffs as zb
 from .effective import piece_count
 from .embeds import ELEMENT_COLORS, ZZZ_RARITY, _is_zero, _name
 from .models import CharacterBuild, Gear
@@ -22,37 +23,6 @@ SILK = (150, 146, 168)  # silkscreen labels printed on the console
 AMBER = (255, 184, 64)  # effective substats, like an amber warning lamp
 TEAL = base.TEAL
 SS = 4
-
-# The most each dial can show: every roll of a fully upgraded S-rank set in that stat. Crit Value: 41 crit rolls
-# (both crit substats on every disc, with all five upgrades, but only one beside a crit main on disc 4) at 4.8 each,
-# plus the 48% CRIT DMG main stat (Syphex). The others count the substat roll and the best main stats the same way.
-VALUE_MAX = {"CRIT VALUE": 4.8 * 41 + 48, "AP VALUE": 9 * 30 + 92, "ATK VALUE": 3 * 18 + 90, "HP VALUE": 3 * 18 + 90,
-             "DEF VALUE": 4.8 * 18 + 144, "ENERGY VALUE": 60}
-SUBSTATS = {"HP", "ATK", "DEF", "HP%", "ATK%", "DEF%", "CRIT Rate", "CRIT DMG", "PEN", "AP"}
-# Main stats on each disc slot; a substat can't be the same as its disc's main stat
-MAINS = {1: ["HP"], 2: ["ATK"], 3: ["DEF"], 4: ["HP%", "ATK%", "DEF%", "CRIT Rate", "CRIT DMG", "AP"],
-         5: ["HP%", "ATK%", "DEF%", "PEN Ratio", "DMG Bonus"], 6: ["HP%", "ATK%", "DEF%", "AM", "Impact", "ER"]}
-UPGRADES = 5  # a disc's upgrades on the way to +15, each adding a roll to one of its four substats
-
-
-def value_fraction(label: str, text: str) -> float:
-    """How full the value gauge is: the value (like "100.8" or "100.0%") over its best possible total."""
-    top = VALUE_MAX.get(label)
-    try:
-        amount = float(text.rstrip("%").replace(",", ""))
-    except ValueError:
-        return 0
-    return min(max(amount / top, 0), 1) if top else 0
-
-
-def effective_max(wanted: set[str]) -> int:
-    """The most effective rolls a set of six discs can have: on each disc, as many wanted substats as fit beside
-    the best main stat for it, each with its first roll, and every upgrade going into one of them."""
-    total = 0
-    for options in MAINS.values():
-        fit = max(min(4, len((wanted & SUBSTATS) - {main})) for main in options)
-        total += fit + UPGRADES if fit else 0
-    return total
 
 
 @functools.lru_cache(maxsize=None)
@@ -378,30 +348,24 @@ def _nameplate(card: Image.Image, build: CharacterBuild, box, accent, images) ->
 PLATE_SHORT = {"CRIT RATE": "CR", "CRIT DMG": "CD"}  # the short forms players use
 
 
-def _gauges(card: Image.Image, box, strips, counts) -> None:
-    """Linear strip gauges, like a fuel and a temperature gauge: per strip (label, value, fraction, colour, max) a
-    filled track with ticks and a red pointer, the value at the right. Under them, one plate per effective substat
-    with its roll count."""
+def _value_boxes(card: Image.Image, box, boxes, counts) -> None:
+    """The build's scores, each (label, value, colour) as its label over the number in a box of its own, side by side.
+    Under them, one plate per effective substat with its roll count."""
     f = FONTS
     sx0, sy0, sx1, sy1 = _bezel(card, box, 12, 6, (14, 13, 20))
     draw = ImageDraw.Draw(card)
-    y = sy0 + 18
-    for label, value, frac, color, top in strips:
-        _silk(draw, (sx0 + 10, y), label)
-        x = sx1 - 10
-        if top:
-            draw.text((x, y + 1), f"/{top}", font=f.tiny, fill=SILK, anchor="rs")
-            x -= draw.textlength(f"/{top}", font=f.tiny) + 4
-        draw.text((x, y + 1), value, font=f.sub, fill=color, anchor="rs")
-        gx0, gx1, gy = sx0 + 12, sx1 - 12, y + 12
-        draw.rectangle((gx0, gy, gx1, gy + 6), fill=(40, 38, 52))
-        draw.rectangle((gx0, gy, gx0 + (gx1 - gx0) * frac, gy + 6), fill=color)
-        for i in range(11):
-            tx = gx0 + (gx1 - gx0) * i / 10
-            draw.line((tx, gy + 8, tx, gy + (12 if i % 5 == 0 else 10)), fill=SILK if i % 5 == 0 else (90, 88, 108))
-        px = gx0 + (gx1 - gx0) * frac
-        draw.polygon([(px, gy - 1), (px - 5, gy - 8), (px + 5, gy - 8)], fill=(255, 92, 72))
-        y += 46
+    gap = 8
+    by0, by1 = sy0 + 8, (sy1 - 6 - 33 - 8) if counts else sy1 - 8
+    bw = (sx1 - sx0 - 20 - gap * (len(boxes) - 1)) / max(len(boxes), 1)
+    for i, (label, value, color) in enumerate(boxes):
+        x0 = sx0 + 10 + i * (bw + gap)
+        draw.rounded_rectangle((x0, by0, x0 + bw, by1), 5, fill=(24, 22, 32), outline=(52, 50, 66))
+        # the label letter-spaced like the console's silkscreen, tighter where the box is too narrow for it
+        plain = sum(draw.textlength(ch, font=f.silk) for ch in label)
+        space = min(2.4, max(0.0, (bw - 16 - plain) / max(len(label) - 1, 1)))
+        base._spaced(draw, (x0 + bw / 2 - (plain + space * (len(label) - 1)) / 2, by0 + 17), label, f.silk, SILK,
+                     space, "ls")
+        draw.text((x0 + bw / 2, (by0 + 22 + by1) / 2 + 1), value, font=f.big, fill=color, anchor="mm")
     if not counts:
         return
     gap, h = 6, 33
@@ -419,28 +383,67 @@ def _gauges(card: Image.Image, box, strips, counts) -> None:
         draw.text((x + w / 2, py + 24), str(n), font=f.count, fill=AMBER, anchor="mm")
 
 
+DIM_NAME = (104, 100, 122)  # stats the agent doesn't build: dimmed, like the reference site's grey rows
+DIM_VALUE = (138, 134, 156)
+INITIAL = (112, 108, 130)  # the initial value beside a buffed one
+
+
+def panel_rows(build: CharacterBuild) -> list:
+    """The panel's stats: zero ones left out unless a buff lifts them."""
+    return [s for s in build.stats if not _is_zero(s.value) or (s.buffed and not _is_zero(s.buffed))]
+
+
 def _readout(card: Image.Image, build: CharacterBuild, box, accent, wanted) -> None:
-    """The stat readout: a dark screen with one line per stat, its icon, the name and the value lit up."""
+    """The stat readout: one line per stat with its icon, its short name and its value; where combat buffs change it
+    (bot/zzz_buffs.py), the initial value dimmed, a chevron and the buffed value lit. Stats the agent builds are amber,
+    the rest dimmed."""
     f = FONTS
     sx0, sy0, sx1, sy1 = _bezel(card, box, 12, 6)
     draw = ImageDraw.Draw(card)
     _silk(draw, (sx0 + 12, sy0 + 18), "AGENT STATUS")
+    # "INITIAL > BUFFED" over the value columns, as on the reference site
+    head = [("INITIAL", INITIAL), (" \u203a ", INITIAL), ("BUFFED", AMBER)]
+    hx = sx1 - 12 - sum(draw.textlength(t, font=f.silk) + 1.2 * len(t) for t, _ in head)
+    for text, color in head:
+        base._spaced(draw, (hx, sy0 + 18), text, f.silk, color, 1.2, "ls")
+        hx += draw.textlength(text, font=f.silk) + 1.2 * len(text)
     draw.line((sx0 + 12, sy0 + 25, sx1 - 12, sy0 + 25), fill=(50, 48, 64, 255), width=1)
-    stats = [s for s in build.stats if not _is_zero(s.value)]
-    totals = {base.TOTAL_NAMES.get(n, n.rstrip("%")) for n in wanted or ()}
-    top, step = sy0 + 32, min(34, (sy1 - sy0 - 40) / max(len(stats), 1))
+    stats = panel_rows(build)
+    relevant = {zb.label(n) for n in (build.calc or {}).get("highlight", [])}
+    relevant |= {zb.label(base.TOTAL_NAMES.get(n, n.rstrip("%"))) for n in wanted or ()}
+    top = sy0 + 31
+    step = min(34, (sy1 - 4 - top) / max(len(stats), 1))
+    value_font = f.sub if step >= 24 else f.small
+    init_font = f.label if step >= 24 else f.tiny
+    # the columns: buffed values right-aligned at the edge, initial values right-aligned before a chevron
+    changed = [s for s in stats if s.buffed]
+    buffed_w = max((draw.textlength(s.buffed, font=value_font) for s in changed), default=0)
+    value_x = sx1 - 10
+    arrow_x = value_x - buffed_w - 9
+    init_x = arrow_x - 9
     light = base._mix(accent, (255, 255, 255), 0.35)
     for i, s in enumerate(stats):
-        mid = top + step * (i + 0.5)
-        name = _name(s)
-        dmg = ELEMENT_COLORS.get(name.split(" ")[0])
+        y0 = top + step * i
+        mid = y0 + step / 2
+        if i % 2 == 0:  # faint bands, so a row reads across to its values
+            draw.rounded_rectangle((sx0 + 4, y0 + 1, sx1 - 4, y0 + step - 1), 4, fill=(20, 19, 27))
+        name = zb.label(_name(s))
+        good = name in relevant
+        dmg = ELEMENT_COLORS.get(name.split(" ")[0].replace("Phys.", "Physical").replace("Elec.", "Electric"))
         orb = (dmg >> 16 & 255, dmg >> 8 & 255, dmg & 255) if dmg else accent
-        card.alpha_composite(stat_icons.icon(name, 18, SILK, orb), (sx0 + 12, round(mid - 9)))
-        color = AMBER if s.name in totals else light
-        value_w = draw.textlength(s.value, font=f.read)
-        draw.text((sx0 + 38, mid), base._fit_text(draw, name.upper(), f.small, sx1 - sx0 - 70 - value_w), font=f.small,
-                  fill=SILK, anchor="lm")
-        _text(card, (sx1 - 12, mid), s.value, f.read, color, "rm")
+        card.alpha_composite(stat_icons.icon(_name(s), 18, SILK if good else DIM_NAME, orb), (sx0 + 10, round(mid - 9)))
+        shown = s.buffed or s.value
+        if s.buffed:
+            draw.text((init_x, mid), s.value, font=init_font, fill=INITIAL, anchor="rm")
+            draw.text((arrow_x, mid), "\u203a", font=init_font, fill=INITIAL, anchor="mm")
+            room = init_x - draw.textlength(s.value, font=init_font) - 8 - (sx0 + 34)
+        else:
+            room = value_x - draw.textlength(shown, font=value_font) - 8 - (sx0 + 34)
+        draw.text((value_x, mid), shown, font=value_font, fill=(AMBER if good else light) if s.buffed else (AMBER if good else DIM_VALUE),
+                  anchor="rm")
+        label_font = next((fn for fn in (f.label, f.tiny) if draw.textlength(name.upper(), font=fn) <= room), f.tiny)
+        draw.text((sx0 + 34, mid), base._fit_text(draw, name.upper(), label_font, room), font=label_font,
+                  fill=AMBER if good else DIM_NAME, anchor="lm")
 
 
 def _weapon(card: Image.Image, build: CharacterBuild, box, accent, images) -> None:
@@ -468,6 +471,14 @@ def _weapon(card: Image.Image, build: CharacterBuild, box, accent, images) -> No
         y += 20
 
 
+def disc_label(stat) -> str:
+    """A disc line under the AGENT STATUS panel's short name (zzz_buffs.label), "%" kept: "ATK%", "CR", "PEN%"."""
+    name = stat.name
+    pct = name.endswith("%")
+    short = zb.label(name.rstrip("%"))
+    return short + ("%" if pct and not short.endswith("%") else "")
+
+
 def _cartridge(card: Image.Image, piece: Gear, icon, box, accent, max_level: int, wanted) -> None:
     """A disc as a cartridge: slot number on a lit key, the main stat on a readout, substats with LEDs per upgrade,
     spread over the whole cartridge."""
@@ -482,12 +493,16 @@ def _cartridge(card: Image.Image, piece: Gear, icon, box, accent, max_level: int
     draw.text(((key[0] + key[2]) / 2, (key[1] + key[3]) / 2 + 1), slot, font=f.slot, fill=(14, 12, 20), anchor="mm")
     tx = sx0 + 86
     counter = bool(wanted and piece.subs)
-    room, main = sx1 - tx - (40 if counter else 8), _name(piece.main).upper()
+    room, main = sx1 - tx - (36 if counter else 8), disc_label(piece.main).upper()  # the counter's digit: 18-33
     font = f.sub if draw.textlength(main, font=f.sub) <= room else f.small
-    draw.text((tx, sy0 + 18), base._fit_text(draw, main, font, room), font=font, fill=SILK, anchor="lm")
-    _text(card, (tx, sy0 + 52), piece.main.value, f.big, light, "lm")
-    if piece.level < max_level:
-        draw.text((tx + draw.textlength(piece.main.value, font=f.big) + 8, sy0 + 58), f"+{piece.level}", font=f.sub,
+    draw.text((tx, sy0 + 18), main, font=font, fill=SILK, anchor="lm")
+    level = f"+{piece.level}" if piece.level < max_level else ""
+    extra = draw.textlength(level, font=f.sub) + 8 if level else 0
+    # the value in full: a size smaller where the level beside it would run off the cartridge
+    vfont = f.big if draw.textlength(piece.main.value, font=f.big) + extra <= sx1 - 6 - tx else f.mid
+    _text(card, (tx, sy0 + 52), piece.main.value, vfont, light, "lm")
+    if level:
+        draw.text((tx + draw.textlength(piece.main.value, font=vfont) + 8, sy0 + 58), level, font=f.sub,
                   fill=SILK, anchor="lm")
     if counter:  # the effective roll count in the top right corner, without a box
         n = str(piece_count(piece, wanted))
@@ -502,9 +517,7 @@ def _cartridge(card: Image.Image, piece: Gear, icon, box, accent, max_level: int
         good = bool(wanted) and s.name in wanted
         color = AMBER if good else base.TEXT
         value_x = leds_x - 8
-        room = value_x - draw.textlength(s.value, font=f.sub) - 8 - (sx0 + 10)
-        draw.text((sx0 + 10, mid), base._fit_text(draw, _name(s).upper(), f.sub, room), font=f.sub,
-                  fill=AMBER if good else SILK, anchor="lm")
+        draw.text((sx0 + 10, mid), disc_label(s).upper(), font=f.sub, fill=AMBER if good else SILK, anchor="lm")
         _text(card, (value_x, mid), s.value, f.sub, color, "rm")
         ups = min(max(s.rolls - 1, 0), base.DOTS)
         for i in range(base.DOTS):  # one LED per possible upgrade, the used ones lit
@@ -536,18 +549,15 @@ def draw_card(build: CharacterBuild, images: dict[str, Image.Image], uid: str | 
                           base.MINDSCAPE_FACES.get(int(build.character_id)) if upcoming else None, accent,
                           lambda size: _rubik(size, 800, True))
 
-    # middle: the W-Engine, the readout and two dials
+    # middle: the readout, the W-Engine and the value boxes
     value = base.gear_value(build, wanted)
     effective = sum(piece_count(p, wanted) for p in build.gear) if wanted and build.gear else None
-    strips = []
+    boxes = []
     if value:
-        label, text = value
-        top = VALUE_MAX.get(label)
-        strips.append((label, text, value_fraction(label, text), TEAL, f"{top:g}" if top else None))
+        boxes.append((*value, TEAL))
     counts = []
     if effective is not None:
-        top = effective_max(wanted)
-        strips.append(("EFFECTIVE SUBS", str(effective), min(effective / top, 1) if top else 0, AMBER, str(top)))
+        boxes.append(("EFFECTIVE SUBS", str(effective), AMBER))
         rolls = {}
         for p in build.gear:
             for s in p.subs:
@@ -555,9 +565,9 @@ def draw_card(build: CharacterBuild, images: dict[str, Image.Image], uid: str | 
                     rolls[_name(s).upper()] = rolls.get(_name(s).upper(), 0) + max(s.rolls, 1)
         counts = sorted(rolls.items(), key=lambda kv: -kv[1])
     mx0, mx1 = 420, 704
-    bottom = H - 16  # the readout on top, then the W-Engine, the gauges at the foot
-    if strips:
-        _gauges(card, (mx0, H - 16 - 148, mx1, H - 16), strips, counts)
+    bottom = H - 16  # the readout on top, then the W-Engine, the value boxes at the foot
+    if boxes:
+        _value_boxes(card, (mx0, H - 16 - 148, mx1, H - 16), boxes, counts)
         bottom = H - 16 - 156
     if build.weapon:
         _weapon(card, build, (mx0, bottom - 140, mx1, bottom), accent, images)

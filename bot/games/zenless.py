@@ -49,7 +49,16 @@ GROUPS = {
     318: ("Electric DMG Bonus", "pct"),
     319: ("Ether DMG Bonus", "pct"),
     323: ("Wind DMG Bonus", "pct"),
+    # Rupture agents: Sheer Force (worked out, see _corrections) and Adrenaline instead of Energy
+    123: ("Sheer Force", "int"),
+    320: ("Automatic Adrenaline Accumulation", "regen"),
+    # Armorer agents: Laceration DMG and Sharpness instead of Energy
+    213: ("Laceration DMG", "pct"),
+    324: ("Automatic Sharpness Accumulation", "regen"),
 }
+# the DMG Bonus stat group of each element type (Frost is Ice, Auric Ink is Ether, Genesis Flare is Fire)
+ELEMENT_DMG = {"Physics": 315, "Fire": 316, "Ice": 317, "Elec": 318, "Ether": 319, "Wind": 323, "FireFrost": 317,
+               "AuricEther": 319, "GenesisFlare": 316}
 # Energy Regen is left out: Rupture agents have none, so it only shows when non-zero.
 ALWAYS_SHOWN = [111, 121, 131, 122, 201, 211, 312, 314, 231, 232]
 SHORT = {
@@ -101,6 +110,8 @@ def specialty_icon(spec: str | None) -> str | None:
 # Ben's core passive: ATK + this share of his DEF, by core skill level (0 = none, 6 = F)
 BEN_ATK_FROM_DEF = [0.4, 0.46, 0.52, 0.6, 0.66, 0.72, 0.8]
 ARMORER_CRIT_FROM_CRIT_DMG = 0.35  # Armorer core passive: +0.35% initial CRIT Rate per 1% initial CRIT DMG
+# Rupture agents' Sheer Force: 30% of ATK, and (every Rupture core passive) 0.1 per point of Max HP
+SHEER_FROM_ATK, SHEER_FROM_HP = 0.3, 0.1
 
 
 def _corrections(avatar_id: str, meta: dict, core: int, total) -> dict[int, float]:
@@ -111,7 +122,40 @@ def _corrections(avatar_id: str, meta: dict, core: int, total) -> dict[int, floa
         extra[121] = math.floor(math.floor(total(131)) * BEN_ATK_FROM_DEF[core])
     if meta.get("ProfessionType") == "Armorer":  # Sunbringer, Claret
         extra[201] = math.floor(total(211) * ARMORER_CRIT_FROM_CRIT_DMG)
+    if meta.get("ProfessionType") == "Rupture":
+        extra[123] = math.floor(total(121) * SHEER_FROM_ATK + total(111) * SHEER_FROM_HP)
     return extra
+
+
+def dmg_element(meta: dict) -> str | None:
+    """The element whose DMG Bonus the agent uses: "Fire" for Sunbringer (Genesis Flare), "Ice" for Miyabi (Frost)."""
+    for t in meta.get("ElementTypes", []):
+        if t in ELEMENT_DMG:
+            return GROUPS[ELEMENT_DMG[t]][0].split(" ")[0]
+    return None
+
+
+def buff_context(assets: Assets, info: dict) -> dict:
+    """What bot/zzz_buffs.py needs to count an agent's combat buffs: the agent, its core level and Mindscape, its
+    W-Engine and refinement, its disc sets, specialty and element, and the stats worth highlighting."""
+    avatar_id = str(info.get("Id"))
+    meta = assets.data["zzz_avatars"].get(avatar_id, {})
+    items = assets.data["zzz_equipments"].get("Items", {})
+    sets: dict[str, int] = defaultdict(int)
+    for entry in info.get("EquippedList") or []:
+        suit = items.get(str((entry.get("Equipment") or {}).get("Id")), {}).get("SuitId")
+        if suit:
+            sets[str(suit)] += 1
+    weapon = info.get("Weapon") or {}
+    element = dmg_element(meta)
+    specialty = meta.get("ProfessionType")
+    highlight = [GROUPS[int(p) // 100][0] for p in meta.get("HighlightProps", []) if int(p) // 100 in GROUPS]
+    highlight += [f"{element} DMG Bonus"] if element else []
+    highlight += {"Rupture": ["Sheer Force", "Sheer DMG"], "Armorer": ["Laceration DMG"]}.get(specialty, [])
+    return {"agent": avatar_id, "name": assets.zzz_text(meta.get("Name")), "core": int(info.get("CoreSkillEnhancement", 0)),
+            "mindscape": int(info.get("TalentLevel", 0)), "weapon": str(weapon.get("Id")) if weapon else None,
+            "refinement": int(weapon.get("UpgradeLevel", 1)) if weapon else 0, "sets": dict(sets),
+            "specialty": specialty, "element": element, "highlight": highlight}
 
 
 def parse_character(assets: Assets, info: dict) -> CharacterBuild:
@@ -272,6 +316,7 @@ def parse_character(assets: Assets, info: dict) -> CharacterBuild:
         art_url=f"https://enka.network{image}" if image else None,
         path_icon=specialty_icon(meta.get("ProfessionType")),
         element_icon=next((f"https://static.nanoka.cc/assets/zzz/Icon{ELEMENT_ICONS[t]}.webp" for t in elements if t in ELEMENT_ICONS), None),
+        calc=buff_context(assets, info),
     )
 
 

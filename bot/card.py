@@ -23,7 +23,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFo
 from .effective import EffectiveStats, piece_count
 from .face import find_face, find_portrait_face
 from .embeds import ELEMENT_COLORS, GAME_LABELS, ZZZ_RARITY, _is_zero, _name
-from . import stat_icons
+from . import stat_icons, zzz_buffs
 from .models import CharacterBuild, Gear, PlayerProfile
 
 log = logging.getLogger("hoyo-bot")
@@ -1222,6 +1222,8 @@ class CardMaker:
 
     async def render(self, profile: PlayerProfile, build: CharacterBuild) -> bytes:
         wanted = self.effective.wanted(build) if self.effective else None
+        if build.game == "zzz" and self.effective:  # the panel's "initial > buffed" values
+            build = zzz_buffs.apply(build, self.effective.zzz_texts)
         key = hashlib.sha1(repr((profile.uid, build, sorted(wanted or ()))).encode()).hexdigest()
         if key in self.cards:
             return self.cards[key]
