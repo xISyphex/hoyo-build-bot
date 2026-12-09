@@ -329,21 +329,19 @@ class MindscapeTabTest(unittest.TestCase):
         self.assertGreater(full, three + 100)  # M6: the whole gauge
 
 
-class DashboardDialTest(unittest.TestCase):
-    def test_crit_value_tops_out_at_a_perfect_set(self):
-        from bot.card_zzz import VALUE_MAX
-        self.assertAlmostEqual(VALUE_MAX["CRIT VALUE"], 244.8)
+class ValueBoxesTest(unittest.TestCase):
+    def test_each_score_sits_in_its_own_box_with_no_gauge(self):
+        from bot import card_zzz
+        card_zzz.FONTS = card_zzz.FONTS or card_zzz.Fonts()
+        card = Image.new("RGBA", (300, 160), (0, 0, 0, 255))
+        card_zzz._value_boxes(card, (0, 0, 300, 160), [("CRIT VALUE", "240.0", card_zzz.TEAL),
+                                                      ("EFFECTIVE SUBS", "31", card_zzz.AMBER)], [("CRIT DMG", 13)])
 
-    def test_effective_max_counts_what_fits_beside_each_main_stat(self):
-        from bot.card_zzz import effective_max
-        self.assertEqual(effective_max({"CRIT Rate", "CRIT DMG"}), 6 * (2 + 5))
-        # flat HP can't roll beside disc 1's HP main stat, so only two of these fit there
-        self.assertEqual(effective_max({"CRIT Rate", "CRIT DMG", "HP"}), (2 + 5) + 5 * (3 + 5))
-        self.assertEqual(effective_max({"CRIT Rate", "CRIT DMG", "ATK%", "HP", "ATK"}), 6 * (4 + 5))
-        self.assertEqual(effective_max({"Impact"}), 0)
-
-    def test_value_gauge_reads_percent_values(self):
-        from bot.card_zzz import value_fraction
-        self.assertAlmostEqual(value_fraction("ATK VALUE", "100.0%"), 100 / 144)
-        self.assertAlmostEqual(value_fraction("CRIT VALUE", "122.4"), 0.5)
-        self.assertEqual(value_fraction("CRIT VALUE", "999"), 1)
+        def xs(color, rows):  # columns holding pixels of that colour in those rows
+            return {x for x in range(300) for y in rows
+                    if all(abs(a - b) < 24 for a, b in zip(card.getpixel((x, y))[:3], color))}
+        teal, amber = xs(card_zzz.TEAL, range(160)), xs(card_zzz.AMBER, range(100))  # amber above the plates
+        self.assertTrue(teal and amber)
+        self.assertLess(max(teal), 150)  # the crit value in the left box only
+        self.assertGreater(min(amber), 150)  # the effective count in the right box
+        self.assertLess(max(teal) - min(teal), 100)  # just the number: no gauge track across the box

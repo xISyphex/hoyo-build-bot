@@ -1,5 +1,5 @@
 """The ZZZ build card as a retro dashboard: a CRT monitor with the agent, a VFD nameplate, the Mindscape screen,
-two dial gauges, a stat readout, the W-Engine module and six disc cartridges."""
+a stat readout, the W-Engine module, the build's scores and six disc cartridges."""
 from __future__ import annotations
 
 import functools
@@ -23,37 +23,6 @@ SILK = (150, 146, 168)  # silkscreen labels printed on the console
 AMBER = (255, 184, 64)  # effective substats, like an amber warning lamp
 TEAL = base.TEAL
 SS = 4
-
-# The most each dial can show: every roll of a fully upgraded S-rank set in that stat. Crit Value: 41 crit rolls
-# (both crit substats on every disc, with all five upgrades, but only one beside a crit main on disc 4) at 4.8 each,
-# plus the 48% CRIT DMG main stat (Syphex). The others count the substat roll and the best main stats the same way.
-VALUE_MAX = {"CRIT VALUE": 4.8 * 41 + 48, "AP VALUE": 9 * 30 + 92, "ATK VALUE": 3 * 18 + 90, "HP VALUE": 3 * 18 + 90,
-             "DEF VALUE": 4.8 * 18 + 144, "ENERGY VALUE": 60}
-SUBSTATS = {"HP", "ATK", "DEF", "HP%", "ATK%", "DEF%", "CRIT Rate", "CRIT DMG", "PEN", "AP"}
-# Main stats on each disc slot; a substat can't be the same as its disc's main stat
-MAINS = {1: ["HP"], 2: ["ATK"], 3: ["DEF"], 4: ["HP%", "ATK%", "DEF%", "CRIT Rate", "CRIT DMG", "AP"],
-         5: ["HP%", "ATK%", "DEF%", "PEN Ratio", "DMG Bonus"], 6: ["HP%", "ATK%", "DEF%", "AM", "Impact", "ER"]}
-UPGRADES = 5  # a disc's upgrades on the way to +15, each adding a roll to one of its four substats
-
-
-def value_fraction(label: str, text: str) -> float:
-    """How full the value gauge is: the value (like "100.8" or "100.0%") over its best possible total."""
-    top = VALUE_MAX.get(label)
-    try:
-        amount = float(text.rstrip("%").replace(",", ""))
-    except ValueError:
-        return 0
-    return min(max(amount / top, 0), 1) if top else 0
-
-
-def effective_max(wanted: set[str]) -> int:
-    """The most effective rolls a set of six discs can have: on each disc, as many wanted substats as fit beside
-    the best main stat for it, each with its first roll, and every upgrade going into one of them."""
-    total = 0
-    for options in MAINS.values():
-        fit = max(min(4, len((wanted & SUBSTATS) - {main})) for main in options)
-        total += fit + UPGRADES if fit else 0
-    return total
 
 
 @functools.lru_cache(maxsize=None)
@@ -379,30 +348,24 @@ def _nameplate(card: Image.Image, build: CharacterBuild, box, accent, images) ->
 PLATE_SHORT = {"CRIT RATE": "CR", "CRIT DMG": "CD"}  # the short forms players use
 
 
-def _gauges(card: Image.Image, box, strips, counts) -> None:
-    """Linear strip gauges, like a fuel and a temperature gauge: per strip (label, value, fraction, colour, max) a
-    filled track with ticks and a red pointer, the value at the right. Under them, one plate per effective substat
-    with its roll count."""
+def _value_boxes(card: Image.Image, box, boxes, counts) -> None:
+    """The build's scores, each (label, value, colour) as its label over the number in a box of its own, side by side.
+    Under them, one plate per effective substat with its roll count."""
     f = FONTS
     sx0, sy0, sx1, sy1 = _bezel(card, box, 12, 6, (14, 13, 20))
     draw = ImageDraw.Draw(card)
-    y = sy0 + 18
-    for label, value, frac, color, top in strips:
-        _silk(draw, (sx0 + 10, y), label)
-        x = sx1 - 10
-        if top:
-            draw.text((x, y + 1), f"/{top}", font=f.tiny, fill=SILK, anchor="rs")
-            x -= draw.textlength(f"/{top}", font=f.tiny) + 4
-        draw.text((x, y + 1), value, font=f.sub, fill=color, anchor="rs")
-        gx0, gx1, gy = sx0 + 12, sx1 - 12, y + 12
-        draw.rectangle((gx0, gy, gx1, gy + 6), fill=(40, 38, 52))
-        draw.rectangle((gx0, gy, gx0 + (gx1 - gx0) * frac, gy + 6), fill=color)
-        for i in range(11):
-            tx = gx0 + (gx1 - gx0) * i / 10
-            draw.line((tx, gy + 8, tx, gy + (12 if i % 5 == 0 else 10)), fill=SILK if i % 5 == 0 else (90, 88, 108))
-        px = gx0 + (gx1 - gx0) * frac
-        draw.polygon([(px, gy - 1), (px - 5, gy - 8), (px + 5, gy - 8)], fill=(255, 92, 72))
-        y += 46
+    gap = 8
+    by0, by1 = sy0 + 8, (sy1 - 6 - 33 - 8) if counts else sy1 - 8
+    bw = (sx1 - sx0 - 20 - gap * (len(boxes) - 1)) / max(len(boxes), 1)
+    for i, (label, value, color) in enumerate(boxes):
+        x0 = sx0 + 10 + i * (bw + gap)
+        draw.rounded_rectangle((x0, by0, x0 + bw, by1), 5, fill=(24, 22, 32), outline=(52, 50, 66))
+        # the label letter-spaced like the console's silkscreen, tighter where the box is too narrow for it
+        plain = sum(draw.textlength(ch, font=f.silk) for ch in label)
+        space = min(2.4, max(0.0, (bw - 16 - plain) / max(len(label) - 1, 1)))
+        base._spaced(draw, (x0 + bw / 2 - (plain + space * (len(label) - 1)) / 2, by0 + 17), label, f.silk, SILK,
+                     space, "ls")
+        draw.text((x0 + bw / 2, (by0 + 22 + by1) / 2 + 1), value, font=f.big, fill=color, anchor="mm")
     if not counts:
         return
     gap, h = 6, 33
@@ -576,18 +539,15 @@ def draw_card(build: CharacterBuild, images: dict[str, Image.Image], uid: str | 
                           base.MINDSCAPE_FACES.get(int(build.character_id)) if upcoming else None, accent,
                           lambda size: _rubik(size, 800, True))
 
-    # middle: the W-Engine, the readout and two dials
+    # middle: the readout, the W-Engine and the value boxes
     value = base.gear_value(build, wanted)
     effective = sum(piece_count(p, wanted) for p in build.gear) if wanted and build.gear else None
-    strips = []
+    boxes = []
     if value:
-        label, text = value
-        top = VALUE_MAX.get(label)
-        strips.append((label, text, value_fraction(label, text), TEAL, f"{top:g}" if top else None))
+        boxes.append((*value, TEAL))
     counts = []
     if effective is not None:
-        top = effective_max(wanted)
-        strips.append(("EFFECTIVE SUBS", str(effective), min(effective / top, 1) if top else 0, AMBER, str(top)))
+        boxes.append(("EFFECTIVE SUBS", str(effective), AMBER))
         rolls = {}
         for p in build.gear:
             for s in p.subs:
@@ -595,9 +555,9 @@ def draw_card(build: CharacterBuild, images: dict[str, Image.Image], uid: str | 
                     rolls[_name(s).upper()] = rolls.get(_name(s).upper(), 0) + max(s.rolls, 1)
         counts = sorted(rolls.items(), key=lambda kv: -kv[1])
     mx0, mx1 = 420, 704
-    bottom = H - 16  # the readout on top, then the W-Engine, the gauges at the foot
-    if strips:
-        _gauges(card, (mx0, H - 16 - 148, mx1, H - 16), strips, counts)
+    bottom = H - 16  # the readout on top, then the W-Engine, the value boxes at the foot
+    if boxes:
+        _value_boxes(card, (mx0, H - 16 - 148, mx1, H - 16), boxes, counts)
         bottom = H - 16 - 156
     if build.weapon:
         _weapon(card, build, (mx0, bottom - 140, mx1, bottom), accent, images)
