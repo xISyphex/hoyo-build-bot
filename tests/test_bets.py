@@ -15,7 +15,8 @@ import discord
 from bot import bets
 from bot.access import AccessList
 from bot.bets import BetError, BetStore, parse_closes, parse_duration
-from bot.main import AccessGroup, bet_cancel_command, bet_command, bet_create_command, bet_status_command, post_results
+from bot.main import (AccessGroup, bet_cancel_command, bet_close_command, bet_command, bet_create_command,
+                      bet_status_command, lock_bet)
 
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
@@ -89,7 +90,7 @@ class StoreTest(unittest.TestCase):
             self.store.answer(GUILD, OTHER, "x", NOW, is_owner=True)
         with self.assertRaisesRegex(BetError, "under 200"):
             self.store.answer(GUILD, OTHER, "x" * 201, NOW)
-        with self.assertRaisesRegex(BetError, "Too late"):
+        with self.assertRaisesRegex(BetError, "locked"):
             self.store.answer(GUILD, OTHER, "x", NOW + dt.timedelta(hours=3))
         with self.assertRaisesRegex(BetError, "no bet"):
             self.store.answer(GUILD + 1, OTHER, "x", NOW)
@@ -102,6 +103,26 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(again.due(NOW), [])
         self.assertEqual(again.due(NOW + dt.timedelta(hours=2)), [GUILD])
         self.assertIn(str(GUILD), json.loads(self.path.read_text()))
+
+    def test_lock_keeps_bet(self):
+        self._create()
+        self.store.answer(GUILD, FRIEND, "Acheron", NOW)
+        self.store.lock(GUILD, posted=True)
+        again = BetStore(self.path)
+        bet = again.get(GUILD)
+        self.assertTrue(bet.locked and bet.posted)
+        self.assertFalse(bet.is_open(NOW))  # locked even before the closing time
+        self.assertEqual(again.due(NOW + dt.timedelta(hours=3)), [])  # already locked, not due again
+        with self.assertRaisesRegex(BetError, "answers for .* are locked"):
+            again.answer(GUILD, OTHER, "x", NOW)
+        with self.assertRaisesRegex(BetError, "waiting for its winner"):
+            self._create()
+
+    def test_old_file_without_lock_fields(self):
+        self.path.write_text(json.dumps({str(GUILD): {"title": "t", "description": "", "closes": 1, "channel": 2,
+                                                      "creator": 3, "created": 0, "answers": {"5": "a"}}}))
+        bet = BetStore(self.path).get(GUILD)
+        self.assertFalse(bet.locked or bet.posted)
 
     def test_broken_file_kept(self):
         self.path.write_text("{nope")
@@ -122,14 +143,34 @@ class MessageTest(unittest.TestCase):
         self.assertIn("/bet answer:", text)
         self.assertIn("again", text)
 
-    def test_results(self):
-        self.assertIn("Nobody joined", bets.results(self._bet({}))[0])
-        chunks = bets.results(self._bet({str(FRIEND): "Acheron", str(OTHER): "Castorice"}))
-        self.assertEqual(chunks, ["**Bet closed: Title**\n2 people answered:\n<@2>: Acheron\n<@3>: Castorice"])
-        many = bets.results(self._bet({str(10 ** 17 + i): "x" * 200 for i in range(40)}))
+    def test_locked_post(self):
+        self.assertEqual(bets.locked_post(self._bet({})), ["**Answers locked: Title**\nNobody joined this bet."])
+        chunks = bets.locked_post(self._bet({str(FRIEND): "Acheron", str(OTHER): "Castorice"}))
+        self.assertEqual(chunks, ["**Answers locked: Title**\n2 people answered:\n<@2>: Acheron\n<@3>: Castorice\n"
+                                  "The owner will announce the winner with `/bet-close`."])
+        many = bets.locked_post(self._bet({str(10 ** 17 + i): "x" * 200 for i in range(40)}))
         self.assertGreater(len(many), 1)
         self.assertTrue(all(len(c) <= 2000 for c in many))
         self.assertEqual(sum(c.count("<@") for c in many), 40)
+        self.assertTrue(many[-1].endswith("`/bet-close`."))
+
+    def test_winners(self):
+        bet = self._bet({str(FRIEND): "Acheron", str(OTHER): "Castorice"})
+        self.assertEqual(bets.winner_ids(bet, [FRIEND, FRIEND, OTHER]), [FRIEND, OTHER])
+        with self.assertRaisesRegex(BetError, "<@4> didn't join"):
+            bets.winner_ids(bet, [FRIEND, OUTSIDER])
+        with self.assertRaisesRegex(BetError, "Nobody joined"):
+            bets.winner_ids(self._bet({}), [FRIEND])
+
+    def test_closed_post(self):
+        bet = self._bet({str(FRIEND): "Acheron", str(OTHER): "Castorice"})
+        self.assertEqual(bets.closed_post(bet, [FRIEND]), [
+            "**Bet closed: Title**\n\N{TROPHY} Winner: <@2>\nWinning answer: Acheron\n"
+            "All answers (2):\n<@2>: Acheron\n<@3>: Castorice"])
+        bet.posted = True
+        self.assertEqual(bets.closed_post(bet, [FRIEND, OTHER]), [
+            "**Bet closed: Title**\n\N{TROPHY} Winners: <@2>, <@3>\nWinning answers:\n<@2>: Acheron\n<@3>: Castorice\n"
+            "Everyone's answers were posted when the bet locked."])
 
 
 def _not_found():
@@ -195,6 +236,10 @@ def _interaction(bot, user_id):
                            channel_id=CHANNEL, response=_Response(), followup=_Followup())
 
 
+def _user(uid):
+    return SimpleNamespace(id=uid, mention=f"<@{uid}>")
+
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -253,12 +298,64 @@ class CommandTest(unittest.TestCase):
         self.assertIn("Castorice", status.response.sent[0][0])
 
         bet.closes = int(NOW.timestamp())  # make it due
-        run(post_results(self.bot, GUILD))
+        self.assertEqual(self.bot.bets.due(dt.datetime.now(UTC)), [GUILD])
+        run(lock_bet(self.bot, GUILD))
         text, kwargs = self.bot.channel.sent[-1]
-        self.assertIn("Bet closed: Next 5-star?", text)
+        self.assertIn("Answers locked: Next 5-star?", text)
         self.assertIn("<@2>: Castorice", text)
+        self.assertIn("/bet-close", text)
         self.assertFalse(kwargs["allowed_mentions"].users)
+        bet = self.bot.bets.get(GUILD)
+        self.assertTrue(bet.locked and bet.posted)  # kept, waiting for the winner
+        self.assertEqual(self.bot.bets.due(dt.datetime.now(UTC)), [])
+
+        late = _interaction(self.bot, OTHER)
+        run(bet_command.callback(late, "x"))
+        self.assertIn("locked", late.response.sent[0][0])
+        status = _interaction(self.bot, FRIEND)
+        run(bet_status_command.callback(status))
+        self.assertIn("(locked)", status.response.sent[0][0])
+        self.assertIn("/bet-close", status.response.sent[0][0])
+        blocked = _interaction(self.bot, OWNER)
+        run(bet_create_command.callback(blocked, "Another", "x", "2h"))
+        self.assertIn("waiting for its winner", blocked.response.sent[0][0])
+
+        nope = _interaction(self.bot, OWNER)
+        run(bet_close_command.callback(nope, _user(OTHER)))
+        self.assertIn("<@3> didn't join", nope.response.sent[0][0])
+        self.assertIsNotNone(self.bot.bets.get(GUILD))
+
+        close = _interaction(self.bot, OWNER)
+        run(bet_close_command.callback(close, _user(FRIEND)))
+        text, kwargs = self.bot.channel.sent[-1]
+        self.assertTrue(text.startswith("**Bet closed: Next 5-star?**\n\N{TROPHY} Winner: <@2>\nWinning answer: Castorice"))
+        self.assertIn("posted when the bet locked", text)
+        self.assertEqual([u.id for u in kwargs["allowed_mentions"].users], [FRIEND])
+        self.assertFalse(kwargs["allowed_mentions"].everyone)
+        self.assertIn("Closed **Next 5-star?**", close.followup.sent[-1][0])
+        self.assertTrue(close.followup.sent[-1][1]["ephemeral"])
         self.assertIsNone(self.bot.bets.get(GUILD))
+
+    def test_close_open_bet_locks_it_and_lists_all(self):
+        self.bot.bets.create(GUILD, CHANNEL, OWNER, "t", "d", NOW + dt.timedelta(days=30), NOW)
+        for uid, answer in ((FRIEND, "a"), (OTHER, "b"), (OUTSIDER, "c")):
+            self.bot.bets.answer(GUILD, uid, answer, NOW)
+        friend = _interaction(self.bot, FRIEND)
+        run(bet_close_command.callback(friend, _user(FRIEND)))
+        self.assertIn("Only the bot's owner", friend.response.sent[0][0])
+        close = _interaction(self.bot, OWNER)
+        run(bet_close_command.callback(close, _user(FRIEND), _user(OUTSIDER)))
+        text, kwargs = self.bot.channel.sent[-1]
+        self.assertIn("Winners: <@2>, <@4>", text)
+        self.assertIn("All answers (3):\n<@2>: a\n<@3>: b\n<@4>: c", text)
+        self.assertEqual({u.id for u in kwargs["allowed_mentions"].users}, {FRIEND, OUTSIDER})
+        self.assertIn("locked them first", close.followup.sent[-1][0])
+        self.assertIsNone(self.bot.bets.get(GUILD))
+
+    def test_close_without_bet(self):
+        close = _interaction(self.bot, OWNER)
+        run(bet_close_command.callback(close, _user(FRIEND)))
+        self.assertIn("no bet", close.response.sent[0][0])
 
     def test_only_owner_creates_and_cancels(self):
         friend = _interaction(self.bot, FRIEND)

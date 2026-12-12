@@ -167,10 +167,15 @@ member of the server and posts the bet with its closing time as a Discord
 timestamp (each person sees their own time and a countdown). People answer with
 `/bet answer:...` and change it by betting again; the owner can't join their own
 bet. `/bet-status` shows the bet, how many have joined and your own answer.
-Answers stay hidden until the bet closes; then the bot posts everyone's answer
-in the bet's channel and a new bet can be made. `/bet-cancel` (owner) calls it
-off. Saved to `bets.json` in the cache folder (override with `BETS_FILE`), so a
-restart keeps them; a bet that closed while the bot was off is posted on start.
+Answers stay hidden until the closing time, which locks them: the bot posts
+everyone's answer in the bet's channel and the bet waits, locked, for the
+owner to announce the winner with `/bet-close winner:@someone` (add `winner2`
+and `winner3` for a tie; winners must have joined). That posts the winner and
+their answer, pings only the winners, and ends the bet so a new one can be
+made. `/bet-close` before the closing time locks the answers right away.
+`/bet-cancel` (owner) calls a bet off, open or locked. Saved to `bets.json` in
+the cache folder (override with `BETS_FILE`), so a
+restart keeps them; a bet whose closing time passed while the bot was off is locked on start.
 
 ## Characters off the showcase (HoYoLAB)
 
@@ -252,7 +257,7 @@ bot/
   claims.py      Claimed UIDs per Discord user and game, saved as JSON
   scold.py       /scold's enabled people, MVP list and message, saved as JSON
   access.py      Who may use the bot (owner + /access list), saved as JSON
-  bets.py        /bet-create and /bet: closing-time parsing, rules, saved as JSON
+  bets.py        /bet-create, /bet and /bet-close: closing-time parsing, rules, saved as JSON
   set_emojis.py  Uploads gear piece pictures as emojis (text fallback)
   calc/          Star Rail damage engine (port of Fribbels' optimizer) and relic search
   web/           The optimizer website: page, JSON API, sessions, relic import

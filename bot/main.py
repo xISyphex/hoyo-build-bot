@@ -129,7 +129,7 @@ class HoyoBot(discord.Client):
         self.refresh_assets.start()
         self.warm_calendars.start()
         self.check_news.start()
-        self.close_bets.start()
+        self.lock_bets.start()
         if self.web_config:
             context = web.WebContext(self.assets, self.effective, self.unreleased, web.SessionStore(), self.web_config.base_url)
             try:
@@ -161,7 +161,7 @@ class HoyoBot(discord.Client):
         self.tree.add_command(pat_command)
         for command in (scold_enable_command, scold_disable_command, scold_list_command, hsr_mvp_command, scold_command):
             self.tree.add_command(command)
-        for command in (bet_create_command, bet_command, bet_cancel_command, bet_status_command):
+        for command in (bet_create_command, bet_command, bet_close_command, bet_cancel_command, bet_status_command):
             self.tree.add_command(command)
         self.add_dynamic_items(PageButton, OpenGuideButton)  # the guide's buttons, also on old messages
         guild_id = os.environ.get("DEV_GUILD_ID")
@@ -223,19 +223,20 @@ class HoyoBot(discord.Client):
                         log.warning("Couldn't post the %s video to channel %s: %s", game, target, exc)
 
     @tasks.loop(seconds=30)
-    async def close_bets(self) -> None:
-        """Posts the answers of every bet whose closing time has passed. The first run comes right after start-up, so
-        a bet that closed while the bot was off is posted then."""
+    async def lock_bets(self) -> None:
+        """Locks every bet whose closing time has passed and posts its answers; the owner then names the winner with
+        /bet-close. The first run comes right after start-up, so a bet that reached its time while the bot was off is
+        locked then."""
         for guild_id in self.bets.due(dt.datetime.now(dt.timezone.utc)):
             try:
-                await post_results(self, guild_id)
+                await lock_bet(self, guild_id)
             except Exception:
-                log.exception("Couldn't close the bet in server %s", guild_id)
+                log.exception("Couldn't lock the bet in server %s", guild_id)
 
     @refresh_assets.before_loop
     @warm_calendars.before_loop
     @check_news.before_loop
-    @close_bets.before_loop
+    @lock_bets.before_loop
     async def _wait_ready(self) -> None:
         await self.wait_until_ready()
 
@@ -1738,22 +1739,25 @@ async def _channel(bot, channel_id: int):
     return bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
 
 
-async def post_results(bot, guild_id: int) -> None:
-    """Closes the server's bet: posts everyone's answer in its channel (without pinging them again) and removes it, so
-    a new bet can be made. A channel that's gone or closed to the bot still closes the bet; other errors retry later."""
+async def lock_bet(bot, guild_id: int) -> None:
+    """Locks the server's bet at its closing time: posts everyone's answer in its channel (without pinging them again)
+    and keeps the bet, locked, until the owner names the winner with /bet-close. A channel that's gone or closed to the
+    bot still locks the bet (the answers then come with /bet-close); other errors retry on the next run."""
     bet = bot.bets.get(guild_id)
-    if bet is None:
+    if bet is None or bet.locked:
         return
     try:
         channel = await _channel(bot, bet.channel)
-        for chunk in bets.results(bet):
+        for chunk in bets.locked_post(bet):
             await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none())
     except (discord.NotFound, discord.Forbidden) as exc:
-        log.warning("Couldn't post the closed bet in channel %s of server %s: %s", bet.channel, guild_id, exc)
-    except discord.HTTPException as exc:
-        log.warning("Couldn't post the closed bet in server %s yet, trying again soon: %s", guild_id, exc)
+        log.warning("Couldn't post the locked bet in channel %s of server %s: %s", bet.channel, guild_id, exc)
+        bot.bets.lock(guild_id, posted=False)
         return
-    bot.bets.remove(guild_id)
+    except discord.HTTPException as exc:
+        log.warning("Couldn't post the locked bet in server %s yet, trying again soon: %s", guild_id, exc)
+        return
+    bot.bets.lock(guild_id, posted=True)
 
 
 async def members_here(bot, interaction: discord.Interaction) -> tuple[list[int], int] | None:
@@ -1774,7 +1778,7 @@ PING = discord.AllowedMentions(users=True, everyone=False, roles=False)
 
 @app_commands.command(name="bet-create", description="Start a bet for everyone with access in this server (owner only)")
 @app_commands.describe(title="What the bet is about", description="Details, rules, what can be answered",
-                       closes="When answers stop: 2d, 5h, 1d 12h, 30m, or a date like 2026-12-14 20:00 or 14.12. 20:00")
+                       closes="When answers lock: 2d, 5h, 1d 12h, 30m, or a date like 2026-12-14 20:00 or 14.12. 20:00")
 @app_commands.allowed_installs(guilds=True, users=False)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_create_command(interaction: discord.Interaction, title: app_commands.Range[str, 1, bets.MAX_TITLE],
@@ -1821,8 +1825,9 @@ async def bet_create_command(interaction: discord.Interaction, title: app_comman
     except bets.BetError as exc:
         await interaction.followup.send(str(exc), ephemeral=True)
         return
-    text = f"Bet posted. It closes {bets.stamp(draft.closes)}. Tagged {len(ids)} {'person' if len(ids) == 1 else 'people'}"
+    text = f"Bet posted. Answers lock {bets.stamp(draft.closes)}. Tagged {len(ids)} {'person' if len(ids) == 1 else 'people'}"
     text += f" with access; {skipped} on the access list aren't in this server." if skipped else " with access."
+    text += " When it's decided, announce the winner with `/bet-close`."
     if parse_is_date(closes):
         text += f" (I read your date in {zone_name or 'Europe server time (UTC+1)'}; set yours with `/timezone`.)"
     await interaction.followup.send(text, ephemeral=True)
@@ -1834,7 +1839,7 @@ def parse_is_date(closes: str) -> bool:
 
 
 @app_commands.command(name="bet", description="Join the running bet, or change your answer by betting again")
-@app_commands.describe(answer="Your answer. Betting again replaces it until the bet closes")
+@app_commands.describe(answer="Your answer. Betting again replaces it until the answers lock")
 @app_commands.allowed_installs(guilds=True, users=False)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_command(interaction: discord.Interaction, answer: app_commands.Range[str, 1, bets.MAX_ANSWER]) -> None:
@@ -1857,11 +1862,64 @@ async def bet_command(interaction: discord.Interaction, answer: app_commands.Ran
         text = f"Your answer for **{bet.title}** is still: {new}"
     else:
         text = f"Changed your answer for **{bet.title}** from \"{previous}\" to \"{new}\"."
-    text += f"\nThe bet closes {bets.stamp(bet.closes)}. Until then you can change it by using `/bet` again."
+    text += f"\nAnswers lock {bets.stamp(bet.closes)}. Until then you can change it by using `/bet` again."
     await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-@app_commands.command(name="bet-cancel", description="Call off the running bet without showing answers (owner only)")
+@app_commands.command(name="bet-close", description="Announce the winner of the bet and end it (owner only)")
+@app_commands.describe(winner="Who won (must have joined the bet)", winner2="Another winner, for a tie",
+                       winner3="A third winner, for a tie")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
+async def bet_close_command(interaction: discord.Interaction, winner: discord.User,
+                            winner2: discord.User | None = None, winner3: discord.User | None = None) -> None:
+    bot: HoyoBot = interaction.client  # type: ignore[assignment]
+    if not bot.access.is_owner(interaction.user.id):
+        await interaction.response.send_message(BET_OWNER_ONLY, ephemeral=True)
+        return
+    bet = bot.bets.get(interaction.guild_id) if interaction.guild_id else None
+    if bet is None:
+        await interaction.response.send_message("There's no bet running in this server.", ephemeral=True)
+        return
+    try:
+        winners = bets.winner_ids(bet, [w.id for w in (winner, winner2, winner3) if w is not None])
+    except bets.BetError as exc:
+        await interaction.response.send_message(str(exc), ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+        return
+    was_open = not bet.locked
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    bot.bets.lock(interaction.guild_id)  # no answer can come in while the result is posted
+    chunks = bets.closed_post(bet, winners)
+    try:
+        channel = await _channel(bot, bet.channel)
+        await channel.send(chunks[0], allowed_mentions=discord.AllowedMentions(
+            users=[discord.Object(u) for u in winners], everyone=False, roles=False, replied_user=False))
+        for chunk in chunks[1:]:  # the winners are pinged once, in the first message
+            await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+    except (discord.NotFound, discord.Forbidden) as exc:
+        log.info("Couldn't post the closed bet in channel %s: %s", bet.channel, exc)
+        bot.bets.remove(interaction.guild_id)
+        await interaction.followup.send(
+            f"Closed **{bet.title}**, but I can't post in <#{bet.channel}> any more, so nobody saw the result."
+            " You can make a new bet now.", ephemeral=True)
+        return
+    except discord.HTTPException as exc:
+        log.warning("Couldn't post the closed bet in channel %s: %s", bet.channel, exc)
+        await interaction.followup.send(
+            "Discord didn't take the result post. The bet is locked; try `/bet-close` again in a moment.",
+            ephemeral=True)
+        return
+    bot.bets.remove(interaction.guild_id)
+    names = ", ".join(f"<@{u}>" for u in winners)
+    text = f"Closed **{bet.title}** and announced {'the winner' if len(winners) == 1 else 'the winners'}: {names}."
+    if was_open:
+        text += " Its answers were still open, so I locked them first."
+    text += " You can make a new bet now."
+    await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@app_commands.command(name="bet-cancel", description="Call off the bet without a winner (owner only)")
 @app_commands.allowed_installs(guilds=True, users=False)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_cancel_command(interaction: discord.Interaction) -> None:
@@ -1876,13 +1934,14 @@ async def bet_cancel_command(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(f"Cancelled **{bet.title}**. You can make a new bet now.", ephemeral=True)
     try:
         channel = await _channel(bot, bet.channel)
-        await channel.send(f"**Bet cancelled: {bet.title}**\nThe bet was called off, so no answers will be shown.",
+        why = "without a winner." if bet.posted else "so no answers will be shown."
+        await channel.send(f"**Bet cancelled: {bet.title}**\nThe bet was called off, {why}",
                            allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException as exc:
         log.info("Couldn't post the cancelled bet in channel %s: %s", bet.channel, exc)
 
 
-@app_commands.command(name="bet-status", description="Show the running bet, its time left and your answer")
+@app_commands.command(name="bet-status", description="Show the running bet, when answers lock and your answer")
 @app_commands.allowed_installs(guilds=True, users=False)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_status_command(interaction: discord.Interaction) -> None:
@@ -1892,18 +1951,23 @@ async def bet_status_command(interaction: discord.Interaction) -> None:
         await interaction.response.send_message("There's no bet running in this server right now.", ephemeral=True)
         return
     count = len(bet.answers)
-    if bet.is_open(dt.datetime.now(dt.timezone.utc)):
-        text = f"**{bet.title}**\n{bet.description}\nCloses {bets.stamp(bet.closes)}."
+    joined = f"{count} {'person has' if count == 1 else 'people have'} joined."
+    is_open = bet.is_open(dt.datetime.now(dt.timezone.utc))
+    if is_open:
+        text = (f"**{bet.title}**\n{bet.description}\nAnswers lock {bets.stamp(bet.closes)}.\n{joined}"
+                " Answers stay hidden until they lock; then the owner announces the winner with `/bet-close`.")
     else:
-        text = f"**{bet.title}** closed {bets.stamp(bet.closes)}; the answers are being posted."
-    text += f"\n{count} {'person has' if count == 1 else 'people have'} joined. Answers stay hidden until it closes."
+        text = (f"**{bet.title}** (locked)\nAnswers locked {bets.stamp(bet.closes)}. {joined}"
+                " Waiting for the owner to announce the winner with `/bet-close`.")
     mine = bet.answers.get(str(interaction.user.id))
     if bot.access.is_owner(interaction.user.id) or interaction.user.id == bet.creator:
         text += "\nYou made this bet, so you can't join it."
     elif mine:
-        text += f"\nYour answer: {mine}. Use `/bet` again to change it."
-    else:
+        text += f"\nYour answer: {mine}." + (" Use `/bet` again to change it." if is_open else "")
+    elif is_open:
         text += "\nYou haven't joined yet. Use `/bet answer:<your answer>`."
+    else:
+        text += "\nYou didn't join this one."
     await interaction.response.send_message(text[:2000], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
