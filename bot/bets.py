@@ -118,6 +118,8 @@ class Bet:
     answers: dict[str, str] = field(default_factory=dict)  # Discord user ID -> answer, in the order they joined
     locked: bool = False  # the closing time passed (or /bet-close came first): no more answers, waiting for a winner
     posted: bool = False  # everyone's answers were posted when it locked
+    member: bool = True  # the bot is a member of the bet's server; False when the bet was made through the owner's
+    # own account (User Install) in a server without the bot, which the bot can't post in by itself
 
     def is_open(self, now: dt.datetime) -> bool:
         """Whether answers are still taken: not locked and before the closing time."""
@@ -139,7 +141,9 @@ def how_to(bet: Bet) -> str:
     return (f"Join with `/bet title:{bet.title} answer:<your answer>`. Use it again to change your answer until the"
             f" answers lock (<t:{bet.closes}:R>).\n"
             f"`/bet-info` lists all bets here; `/bet-info title:{bet.title}` shows everyone's answers.\n"
-            "When the answers lock they're posted here, and the owner then announces the winners.")
+            + ("When the answers lock they're posted here, and the owner then announces the winners." if bet.member
+               else "When the answers lock, the owner announces the winners with `/bet-close`, which shows everyone's"
+                    " answers."))
 
 
 def announcement_embed(bet: Bet, creator_name: str) -> discord.Embed:
@@ -357,12 +361,13 @@ class BetStore:
                            " that one with `/bet-close` or `/bet-cancel` first.")
 
     def create(self, guild_id: int, channel_id: int, creator_id: int, title: str, description: str,
-               closes: dt.datetime, now: dt.datetime) -> Bet:
+               closes: dt.datetime, now: dt.datetime, member: bool = True) -> Bet:
         title, description = clean(title)[:MAX_TITLE], (description or "").strip()[:MAX_DESCRIPTION]
         if not title:
             raise BetError("Give the bet a title.")
         self.check_new(guild_id, title)
-        bet = Bet(title, description, int(closes.timestamp()), channel_id, creator_id, int(now.timestamp()))
+        bet = Bet(title, description, int(closes.timestamp()), channel_id, creator_id, int(now.timestamp()),
+                  member=member)
         self._bets.setdefault(str(guild_id), {})[key(title)] = bet
         self._save()
         return bet

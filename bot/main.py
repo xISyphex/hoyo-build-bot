@@ -1741,10 +1741,15 @@ async def _channel(bot, channel_id: int):
 
 async def lock_bet(bot, guild_id: int, title: str) -> None:
     """Locks a bet at its closing time: posts everyone's answer in its channel (without pinging them again) and keeps
-    the bet, locked, until the owner names the winners with /bet-close. A channel that's gone or closed to the bot
-    still locks the bet (the answers then come with /bet-close); other errors retry on the next run."""
+    the bet, locked, until the owner names the winners with /bet-close. A bet in a server the bot isn't a member of,
+    or whose channel is gone or closed to the bot, is locked without a post (the answers then come with /bet-close);
+    other errors retry on the next run."""
     bet = bot.bets.get(guild_id, title)
     if bet is None or bet.locked:
+        return
+    if not bet.member:  # made through the owner's account in a server without the bot: nowhere to post, so the
+        # answers come with /bet-close
+        bot.bets.lock(guild_id, bet.title, posted=False)
         return
     try:
         channel = await _channel(bot, bet.channel)
@@ -1771,7 +1776,7 @@ async def members_here(bot, interaction: discord.Interaction) -> tuple[list[int]
 
 
 NOT_IN_SERVER = ("I'm not a member of this server (the bot was only added to your account), so I can't see who's"
-                 " here. Invite the bot to the server first.")
+                 " here. Use `/access ping` to tag everyone with access instead, or invite the bot to the server.")
 BET_OWNER_ONLY = "Only the bot's owner can make and end bets."
 PING = discord.AllowedMentions(users=True, everyone=False, roles=False)
 
@@ -1779,7 +1784,7 @@ PING = discord.AllowedMentions(users=True, everyone=False, roles=False)
 @app_commands.command(name="bet-create", description="Start a bet for everyone with access in this server (owner only)")
 @app_commands.describe(title="What the bet is about", description="Details, rules, what can be answered",
                        closes="When answers lock: 2d, 5h, 1d 12h, 30m, or a date like 2026-12-14 20:00 or 14.12. 20:00")
-@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_create_command(interaction: discord.Interaction, title: app_commands.Range[str, 1, bets.MAX_TITLE],
                              description: app_commands.Range[str, 1, bets.MAX_DESCRIPTION], closes: str) -> None:
@@ -1799,14 +1804,20 @@ async def bet_create_command(interaction: discord.Interaction, title: app_comman
     except bets.BetError as exc:
         await interaction.response.send_message(str(exc), ephemeral=True)
         return
+    draft = bets.Bet(bets.clean(title)[:bets.MAX_TITLE], description.strip()[:bets.MAX_DESCRIPTION],
+                     int(when.timestamp()), interaction.channel_id, interaction.user.id, int(now.timestamp()))
+    date_note = (f" (I read your date in {zone_name or 'Europe server time (UTC+1)'}; set yours with `/timezone`.)"
+                 if parse_is_date(closes) else "")
+    if not bot_in_server(interaction):
+        await _create_without_bot(bot, interaction, draft, when, now, date_note)
+        return
     await interaction.response.defer(ephemeral=True, thinking=True)
     found = await members_here(bot, interaction)
     if found is None:
-        await interaction.followup.send(NOT_IN_SERVER, ephemeral=True)
+        await interaction.followup.send("I couldn't check who's in this server just now. Try again in a moment.",
+                                        ephemeral=True)
         return
     ids, skipped = found
-    draft = bets.Bet(bets.clean(title)[:bets.MAX_TITLE], description.strip()[:bets.MAX_DESCRIPTION],
-                     int(when.timestamp()), interaction.channel_id, interaction.user.id, int(now.timestamp()))
     chunks = ping_messages(ids, bets.announcement(draft)) if ids else [bets.announcement(draft)]
     try:
         channel = await _channel(bot, interaction.channel_id)
@@ -1828,9 +1839,56 @@ async def bet_create_command(interaction: discord.Interaction, title: app_comman
     text = f"Bet posted. Answers lock {bets.stamp(draft.closes)}. Tagged {len(ids)} {'person' if len(ids) == 1 else 'people'}"
     text += f" with access; {skipped} on the access list aren't in this server." if skipped else " with access."
     text += f" When it's decided, announce the winners with `/bet-close title:{draft.title} winners:@...`."
-    if parse_is_date(closes):
-        text += f" (I read your date in {zone_name or 'Europe server time (UTC+1)'}; set yours with `/timezone`.)"
-    await interaction.followup.send(text, ephemeral=True)
+    await interaction.followup.send(text + date_note, ephemeral=True)
+
+
+def bot_in_server(interaction: discord.Interaction) -> bool:
+    """Whether the bot itself is a member of the interaction's server. The bot has no guilds intent, so its server
+    list is empty; Discord instead says which installs authorized the command, and a server install means the bot is
+    in it. False when the command came only through the user's own account (User Install)."""
+    return interaction.is_guild_integration()
+
+
+async def _post_public(interaction: discord.Interaction, chunks: list[str], embed: discord.Embed | None = None,
+                       mentions=None) -> None:
+    """Public messages as the interaction's response and followups, which also work in a server the bot isn't a
+    member of (User Install). mentions(chunk) gives each message's allowed mentions. If a server turns off public
+    replies from external apps, Discord shows a User Install's replies only to the person who used the command."""
+    mentions = mentions or (lambda chunk: NONE)
+    for i, chunk in enumerate(chunks):
+        extra = {"embed": embed} if embed is not None and i == len(chunks) - 1 else {}
+        if i == 0:
+            await interaction.response.send_message(chunk, allowed_mentions=mentions(chunk), **extra)
+        else:
+            await interaction.followup.send(chunk, allowed_mentions=mentions(chunk), **extra)
+
+
+async def _create_without_bot(bot, interaction: discord.Interaction, draft: bets.Bet, when: dt.datetime,
+                              now: dt.datetime, date_note: str) -> None:
+    """/bet-create in a server the bot isn't a member of: who's here can't be checked, so everyone with access is
+    tagged, the bet is announced as the command's own reply, and at the closing time the answers only lock (the bot
+    can't post there by itself), so /bet-close shows them all."""
+    ids = [uid for uid in bot.access.users if not bot.access.is_owner(uid)]
+    chunks = ping_messages(ids, bets.announcement(draft)) if ids else [bets.announcement(draft)]
+    draft.member = False
+    try:
+        await _post_public(interaction, chunks, bets.announcement_embed(draft, interaction.user.display_name),
+                           lambda chunk: PING)
+    except discord.HTTPException as exc:
+        log.info("Couldn't post a bet in channel %s: %s", interaction.channel_id, exc)
+        return
+    try:
+        bot.bets.create(interaction.guild_id, interaction.channel_id, interaction.user.id, draft.title,
+                        draft.description, when, now, member=False)
+    except bets.BetError as exc:
+        await interaction.followup.send(str(exc), ephemeral=True)
+        return
+    people = f"{len(ids)} {'person' if len(ids) == 1 else 'people'}"
+    text = (f"Bet posted. Answers lock {bets.stamp(draft.closes)}. I'm not a member of this server, so I can't see"
+            f" who's here: I tagged everyone with access ({people}). I also can't post here by myself, so the answers"
+            " won't be posted automatically when they lock; they'll be shown when you announce the winners with"
+            f" `/bet-close title:{draft.title} winners:@...`.")
+    await interaction.followup.send(text + date_note, ephemeral=True)
 
 
 def parse_is_date(closes: str) -> bool:
@@ -1878,7 +1936,7 @@ async def _send_chunks(interaction: discord.Interaction, chunks: list[str]) -> N
 @app_commands.describe(title="Which bet (the open bets of this server)",
                        answer="Your answer. Betting again replaces it until the answers lock")
 @app_commands.autocomplete(title=open_bet_autocomplete)
-@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_command(interaction: discord.Interaction, title: str,
                       answer: app_commands.Range[str, 1, bets.MAX_ANSWER]) -> None:
@@ -1908,7 +1966,7 @@ async def bet_command(interaction: discord.Interaction, title: str,
 @app_commands.command(name="bet-info", description="List this server's bets, or show one bet with everyone's answers")
 @app_commands.describe(title="A bet to show with its description and everyone's answers; leave empty to list all bets")
 @app_commands.autocomplete(title=any_bet_autocomplete)
-@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_info_command(interaction: discord.Interaction, title: str | None = None) -> None:
     bot: HoyoBot = interaction.client  # type: ignore[assignment]
@@ -1930,7 +1988,7 @@ async def bet_info_command(interaction: discord.Interaction, title: str | None =
 @app_commands.command(name="bet-close", description="Announce the winners of a bet and end it (owner only)")
 @app_commands.describe(title="Which bet", winners="Who won: @mention them, as many as you like (they must have joined)")
 @app_commands.autocomplete(title=any_bet_autocomplete)
-@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_close_command(interaction: discord.Interaction, title: str, winners: str) -> None:
     bot: HoyoBot = interaction.client  # type: ignore[assignment]
@@ -1953,32 +2011,24 @@ async def bet_close_command(interaction: discord.Interaction, title: str, winner
         await interaction.response.send_message(str(exc), ephemeral=True, allowed_mentions=NONE)
         return
     was_open = not bet.locked
-    await interaction.response.defer(ephemeral=True, thinking=True)
     bot.bets.lock(interaction.guild_id, bet.title)  # no answer can come in while the result is posted
     chunks = bets.closed_post(bet, chosen)
+    pinged: set[int] = set()
+
+    def mentions(chunk: str):  # each winner is pinged once, where the winners line names them (the first message,
+        # unless there are so many that the line carries on); nobody else is pinged
+        ping = [u for u in chosen if u not in pinged and f"<@{u}>" in chunk]
+        pinged.update(ping)
+        return discord.AllowedMentions(users=[discord.Object(u) for u in ping], everyone=False, roles=False,
+                                       replied_user=False) if ping else NONE
+
+    # The result is the command's own reply, so it also works in a server the bot isn't a member of.
     try:
-        channel = await _channel(bot, bet.channel)
-        pinged: set[int] = set()
-        for chunk in chunks:  # each winner is pinged once, where the winners line names them (the first message,
-            # unless there are so many that the line carries on); nobody else is pinged
-            ping = [u for u in chosen if u not in pinged and f"<@{u}>" in chunk]
-            pinged.update(ping)
-            await channel.send(chunk, allowed_mentions=discord.AllowedMentions(
-                users=[discord.Object(u) for u in ping], everyone=False, roles=False, replied_user=False)
-                if ping else NONE)
-    except (discord.NotFound, discord.Forbidden) as exc:
-        log.info("Couldn't post the closed bet in channel %s: %s", bet.channel, exc)
-        bot.bets.remove(interaction.guild_id, bet.title)
-        await interaction.followup.send(
-            f"Closed **{bet.title}**, but I can't post in <#{bet.channel}> any more, so nobody saw the result.",
-            ephemeral=True)
-        return
+        await _post_public(interaction, chunks, mentions=mentions)
     except discord.HTTPException as exc:
-        log.warning("Couldn't post the closed bet in channel %s: %s", bet.channel, exc)
-        await interaction.followup.send(
-            f"Discord didn't take the result post. **{bet.title}** is locked; try `/bet-close` again in a moment.",
-            ephemeral=True)
-        return
+        log.warning("Couldn't post the closed bet %r: %s", bet.title, exc)
+        if not interaction.response.is_done():
+            return  # nothing went out; the bet stays locked and /bet-close again posts it
     bot.bets.remove(interaction.guild_id, bet.title)
     names = ", ".join(f"<@{u}>" for u in chosen)
     text = f"Closed **{bet.title}** and announced {'the winner' if len(chosen) == 1 else 'the winners'}: {names}."
@@ -1992,7 +2042,7 @@ async def bet_close_command(interaction: discord.Interaction, title: str, winner
 @app_commands.command(name="bet-cancel", description="Call off a bet without a winner (owner only)")
 @app_commands.describe(title="Which bet")
 @app_commands.autocomplete(title=any_bet_autocomplete)
-@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def bet_cancel_command(interaction: discord.Interaction, title: str) -> None:
     bot: HoyoBot = interaction.client  # type: ignore[assignment]
@@ -2003,13 +2053,9 @@ async def bet_cancel_command(interaction: discord.Interaction, title: str) -> No
     if bet is None:
         await interaction.response.send_message(no_bet(title), ephemeral=True, allowed_mentions=NONE)
         return
-    await interaction.response.send_message(f"Cancelled **{bet.title}**.", ephemeral=True, allowed_mentions=NONE)
-    try:
-        channel = await _channel(bot, bet.channel)
-        await channel.send(f"**Bet cancelled: {bet.title}**\nThe bet was called off without a winner.",
-                           allowed_mentions=NONE)
-    except discord.HTTPException as exc:
-        log.info("Couldn't post the cancelled bet in channel %s: %s", bet.channel, exc)
+    # The command's own reply, so it also works in a server the bot isn't a member of.
+    await interaction.response.send_message(f"**Bet cancelled: {bet.title}**\nThe bet was called off without a"
+                                            " winner.", allowed_mentions=NONE)
 
 
 def run() -> None:

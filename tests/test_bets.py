@@ -286,6 +286,9 @@ class _Response:
     async def defer(self, **kwargs):
         self.deferred = True
 
+    def is_done(self):
+        return bool(self.sent) or self.deferred
+
 
 class _Followup(_Channel):
     pass
@@ -311,9 +314,15 @@ class _Bot:
         return self.channel
 
 
-def _interaction(bot, user_id):
+def _interaction(bot, user_id, bot_in_server=True):
     return SimpleNamespace(client=bot, user=SimpleNamespace(id=user_id, display_name="Someone"), guild_id=GUILD,
-                           channel_id=CHANNEL, response=_Response(), followup=_Followup())
+                           channel_id=CHANNEL, response=_Response(), followup=_Followup(),
+                           is_guild_integration=lambda: bot_in_server)
+
+
+def _public(inter):
+    """The messages an interaction sent that everyone sees: its response and its followups that aren't ephemeral."""
+    return [(c, kw) for c, kw in inter.response.sent + inter.followup.sent if not kw.get("ephemeral")]
 
 
 def run(coro):
@@ -432,7 +441,8 @@ class CommandTest(unittest.TestCase):
 
         close = _interaction(self.bot, OWNER)
         run(bet_close_command.callback(close, T.lower(), "<@2>"))
-        text, kwargs = self.bot.channel.sent[-1]
+        text, kwargs = close.response.sent[0]
+        self.assertFalse(kwargs.get("ephemeral"))
         self.assertTrue(text.startswith(f"**Bet closed: {T}**\n\N{TROPHY} Winner: <@2>\nWinning answer: Castorice"))
         self.assertIn("posted when the bet locked", text)
         self.assertEqual([u.id for u in kwargs["allowed_mentions"].users], [FRIEND])
@@ -463,7 +473,7 @@ class CommandTest(unittest.TestCase):
         self.assertIn("Only the bot's owner", friend.response.sent[0][0])
         close = _interaction(self.bot, OWNER)
         run(bet_close_command.callback(close, "T", "<@2> and <@!4> <@2>"))
-        text, kwargs = self.bot.channel.sent[-1]
+        text, kwargs = close.response.sent[0]
         self.assertIn("Winners: <@2>, <@4>", text)
         self.assertIn("All answers (3):\n<@2>: a\n<@3>: b\n<@4>: c", text)
         self.assertEqual({u.id for u in kwargs["allowed_mentions"].users}, {FRIEND, OUTSIDER})
@@ -477,7 +487,7 @@ class CommandTest(unittest.TestCase):
         run(bet_close_command.callback(close, "t", "Friend"))
         self.assertEqual(close.response.sent[0][0], "Mention the winners with @, e.g. `/bet-close title:t winners:@name @name`")
         self.assertIsNotNone(self.bot.bets.get(GUILD, "t"))
-        self.assertEqual(self.bot.channel.sent, [])
+        self.assertEqual(_public(close), [])
 
     def test_close_many_winners_pings_each_once(self):
         ids = [10 ** 17 + i for i in range(150)]
@@ -486,7 +496,7 @@ class CommandTest(unittest.TestCase):
             self.bot.bets.answer(GUILD, "t", uid, "x" * 50, NOW)
         close = _interaction(self.bot, OWNER)
         run(bet_close_command.callback(close, "t", " ".join(f"<@{u}>" for u in ids)))
-        sent = self.bot.channel.sent
+        sent = _public(close)
         self.assertGreater(len(sent), 2)
         self.assertTrue(all(len(text) <= 2000 for text, _ in sent))
         pinged = [u.id for _, kw in sent for u in kw["allowed_mentions"].users or []]
@@ -510,7 +520,81 @@ class CommandTest(unittest.TestCase):
         owner = _interaction(self.bot, OWNER)
         run(bet_cancel_command.callback(owner, "T"))
         self.assertIsNone(self.bot.bets.get(GUILD, "t"))
-        self.assertIn("Bet cancelled", self.bot.channel.sent[-1][0])
+        self.assertIn("Bet cancelled", owner.response.sent[0][0])
+        self.assertFalse(owner.response.sent[0][1].get("ephemeral"))
+
+    def test_bot_not_in_server(self):
+        """Through the owner's own account (User Install) in a server without the bot: everyone with access is tagged,
+        everything is posted as the command's reply, and the lock only locks."""
+        T = "Next 5-star?"
+        owner = _interaction(self.bot, OWNER, bot_in_server=False)
+        run(bet_create_command.callback(owner, T, "Guess the next one", "1d"))
+        self.assertEqual(self.bot.channel.sent, [])  # nothing sent through the channel
+        self.assertEqual(self.bot.guild.asked, [])  # membership isn't checked
+        content, kwargs = owner.response.sent[0]
+        self.assertFalse(kwargs.get("ephemeral"))
+        self.assertTrue(content.startswith("<@2> <@3> <@4>\n**New bet!**"))  # the outsider too, not the owner
+        self.assertNotIn("<@1>", content)
+        self.assertTrue(kwargs["allowed_mentions"].users)
+        self.assertFalse(kwargs["allowed_mentions"].everyone)
+        self.assertIn("shows everyone's answers", kwargs["embed"].fields[1].value)
+        note, note_kw = owner.followup.sent[-1]
+        self.assertTrue(note_kw["ephemeral"])
+        self.assertIn("not a member of this server", note)
+        self.assertIn("everyone with access (3 people)", note)
+        self.assertIn("/bet-close", note)
+        bet = self.bot.bets.get(GUILD, T)
+        self.assertFalse(bet.member)
+        self.assertFalse(BetStore(Path(self.dir.name) / "bets.json").get(GUILD, T).member)  # saved
+
+        friend = _interaction(self.bot, FRIEND, bot_in_server=False)
+        run(bet_command.callback(friend, T, "Acheron"))
+        self.assertIn("Saved your answer", friend.response.sent[0][0])
+        info = _interaction(self.bot, OTHER, bot_in_server=False)
+        run(bet_info_command.callback(info, T))
+        self.assertIn("<@2>: Acheron", info.response.sent[0][0])
+
+        bet.closes = int(NOW.timestamp())
+        late = _interaction(self.bot, OTHER, bot_in_server=False)
+        run(bet_command.callback(late, T, "x"))  # past the closing time, even before the loop locks it
+        self.assertIn("locked", late.response.sent[0][0])
+        run(lock_bet(self.bot, GUILD, T))
+        self.assertEqual(self.bot.channel.sent, [])  # no post where the bot isn't
+        bet = self.bot.bets.get(GUILD, T)
+        self.assertTrue(bet.locked)
+        self.assertFalse(bet.posted)
+
+        close = _interaction(self.bot, OWNER, bot_in_server=False)
+        run(bet_close_command.callback(close, T, "<@2>"))
+        text, kwargs = close.response.sent[0]
+        self.assertFalse(kwargs.get("ephemeral"))
+        self.assertIn("All answers (1):\n<@2>: Acheron", text)
+        self.assertEqual([u.id for u in kwargs["allowed_mentions"].users], [FRIEND])
+        self.assertTrue(close.followup.sent[-1][1]["ephemeral"])
+        self.assertIsNone(self.bot.bets.get(GUILD, T))
+        self.assertEqual(self.bot.channel.sent, [])
+
+        run(bet_create_command.callback(_interaction(self.bot, OWNER, bot_in_server=False), "t", "d", "2h"))
+        cancel = _interaction(self.bot, OWNER, bot_in_server=False)
+        run(bet_cancel_command.callback(cancel, "t"))
+        self.assertIn("Bet cancelled: t", cancel.response.sent[0][0])
+        self.assertFalse(cancel.response.sent[0][1].get("ephemeral"))
+        self.assertIsNone(self.bot.bets.get(GUILD, "t"))
+        self.assertEqual(self.bot.channel.sent, [])
+
+    def test_old_bets_file_counts_as_member(self):
+        path = Path(self.dir.name) / "old.json"
+        path.write_text(json.dumps({str(GUILD): [{"title": "t", "description": "d", "closes": 1, "channel": CHANNEL,
+                                                  "creator": OWNER, "created": 0}]}), encoding="utf-8")
+        self.assertTrue(BetStore(path).get(GUILD, "t").member)
+
+    def test_ping_server_without_bot_suggests_access_ping(self):
+        async def gone(gid):
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Access")
+        self.bot.fetch_guild = gone
+        inter = _interaction(self.bot, OWNER, bot_in_server=False)
+        run(AccessGroup().ping_server.callback(AccessGroup(), inter, "hello"))
+        self.assertIn("/access ping", inter.followup.sent[-1][0])
 
     def test_past_time_refused(self):
         owner = _interaction(self.bot, OWNER)
