@@ -181,6 +181,16 @@ locked. Saved to `bets.json` in the cache folder (override with `BETS_FILE`), so
 a restart keeps them; a bet whose closing time passed while the bot was off is
 locked on start.
 
+The bet commands also work in a server the bot isn't a member of, through the
+owner's own account (User Install). There the bot can't see who's in the server,
+so `/bet-create` tags everyone on the access list; the bet, the result and the
+cancel notice are posted as the commands' own replies; and at the closing time
+the answers only lock (the bot can't post there by itself), so `/bet-close`
+shows everyone's answers with the winners. A server that turns off public
+replies from external apps sees those replies only for the person who used the
+command. `/access ping-server` does need the bot in the server; use
+`/access ping` elsewhere.
+
 ## Characters off the showcase (HoYoLAB)
 
 Enka only sees the 8 (Genshin) or 4 (Star Rail, ZZZ) characters on a player's

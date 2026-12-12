@@ -160,7 +160,8 @@ def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welco
         "A server can have several bets at once. `/bet title: answer:` is your guess; pick the bet from the list."
         " Changed your mind? Bet again before the answers lock and your new answer replaces the old one. `/bet-info`"
         " lists the server's bets, `/bet-info title:` shows one with everyone's answers. When the answers lock they're"
-        " posted, then the owner announces the winners with `/bet-close`.\nExample: `/bet title:Next 5-star? answer:Acheron`",
+        " posted, then the owner announces the winners with `/bet-close`. In a server the bot isn't a member of, the"
+        " answers only lock and come with `/bet-close`.\nExample: `/bet title:Next 5-star? answer:Acheron`",
     )
     section(
         1,
