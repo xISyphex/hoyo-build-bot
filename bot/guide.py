@@ -156,6 +156,13 @@ def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welco
     )
     section(
         1,
+        "Bets",
+        "When a bet is running in a server, `/bet answer:` is your guess. Changed your mind? Bet again before it"
+        " closes and your new answer replaces the old one. `/bet-status` shows the bet, the time left and your answer;"
+        " everyone's answers are shown when it closes.\nExample: `/bet answer:Acheron`",
+    )
+    section(
+        1,
         "Other commands",
         "`/help` opens this guide again. `/genshin-patch`, `/hsr-patch` and `/zzz-patch` show the game's current version,"
         " how long it has left and the banners running now; `/timezone` makes their times yours. And `/pat`... pats me. Not that I asked for it, Proxy."
@@ -172,6 +179,8 @@ def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welco
             " `/hsr-mvp` sets the Star Rail characters everyone ought to own, and `/scold-enable` lets people have me"
             " scold someone with `/scold` for each one they never pulled, in their own words."
             " `/scold-disable` and `/scold-list` manage them."
+            " `/access ping-server` tags everyone with access who is in this server. `/bet-create` starts a bet"
+            " (one per server) and tags them, `/bet-cancel` calls it off; you can't join your own bets."
             "\nExample: `/access add user:@Proxy`",
         )
 
