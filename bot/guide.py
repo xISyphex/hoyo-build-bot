@@ -181,8 +181,8 @@ def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welco
             " scold someone with `/scold` for each one they never pulled, in their own words."
             " `/scold-disable` and `/scold-list` manage them."
             " `/access ping-server` tags everyone with access who is in this server. `/bet-create` starts a bet"
-            " (one per server) and tags them; its closing time locks the answers. `/bet-close winner:` announces the"
-            " winner (up to three) and ends it, `/bet-cancel` calls it off; you can't join your own bets."
+            " (one per server) and tags them; its closing time locks the answers. `/bet-close winners:` announces the"
+            " winners (@mention as many as you like) and ends it, `/bet-cancel` calls it off; you can't join your own bets."
             "\nExample: `/access add user:@Proxy`",
         )
 

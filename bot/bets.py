@@ -177,6 +177,14 @@ def locked_post(bet: Bet, limit: int = 2000) -> list[str]:
     return _chunks(f"**Answers locked: {bet.title}**\n{_count(bet)}", lines, limit)
 
 
+MENTION = re.compile(r"<@!?(\d+)>")
+
+
+def parse_mentions(text: str | None) -> list[int]:
+    """The users @mentioned in a text option (<@id> or <@!id>), once each and in the order written."""
+    return list(dict.fromkeys(int(m) for m in MENTION.findall(text or "")))
+
+
 def winner_ids(bet: Bet, user_ids) -> list[int]:
     """The winners, once each and in the order given; raises BetError naming those who didn't join the bet."""
     winners = list(dict.fromkeys(int(u) for u in user_ids))
@@ -184,23 +192,42 @@ def winner_ids(bet: Bet, user_ids) -> list[int]:
     if not bet.answers:
         raise BetError(f"Nobody joined **{bet.title}**, so there's no one to win it. Call it off with `/bet-cancel`.")
     if missing:
-        raise BetError(", ".join(f"<@{u}>" for u in missing) + f" didn't join **{bet.title}**, so"
+        shown = ", ".join(f"<@{u}>" for u in missing[:30]) + (f" and {len(missing) - 30} more" if len(missing) > 30 else "")
+        raise BetError(shown + f" didn't join **{bet.title}**, so"
                        f" {'they' if len(missing) > 1 else 'that person'} can't win it. Pick winners from the people"
                        " who answered.")
     return winners
 
 
+def _list_lines(start: str, items: list[str], limit: int = 2000) -> list[str]:
+    """start followed by the items joined with ", ", broken into lines that each fit limit (between items, so a long
+    list carries on in the next line, and message, instead of being cut off)."""
+    lines, line = [], start
+    for i, item in enumerate(items):
+        piece = item + ("," if i < len(items) - 1 else "")
+        if line.strip() and len(line) + 1 + len(piece) > limit:
+            lines.append(line)
+            line = piece
+        else:
+            line += ("" if line == start else " ") + piece
+    lines.append(line)
+    return lines
+
+
 def closed_post(bet: Bet, winners: list[int], limit: int = 2000) -> list[str]:
     """The post when the owner names the winners: who won and their answer, then everyone's answers (or, when they
-    were already posted at the lock, a short line saying so)."""
+    were already posted at the lock, a short line saying so). Any number of winners is split over messages."""
+    head = f"**Bet closed: {bet.title}**"
     if len(winners) == 1:
-        head = f"**Bet closed: {bet.title}**\n\N{TROPHY} Winner: <@{winners[0]}>\nWinning answer: {bet.answers[str(winners[0])]}"
+        lines = [f"\N{TROPHY} Winner: <@{winners[0]}>", f"Winning answer: {bet.answers[str(winners[0])]}"]
     else:
-        head = (f"**Bet closed: {bet.title}**\n\N{TROPHY} Winners: " + ", ".join(f"<@{u}>" for u in winners)
-                + "\nWinning answers:\n" + "\n".join(f"<@{u}>: {bet.answers[str(u)]}" for u in winners))
+        lines = (_list_lines("\N{TROPHY} Winners: ", [f"<@{u}>" for u in winners], limit - len(head) - 1) + ["Winning answers:"]
+                 + [f"<@{u}>: {bet.answers[str(u)]}" for u in winners])
     if bet.posted:
-        return _chunks(head, ["Everyone's answers were posted when the bet locked."], limit)
-    return _chunks(head, [f"All answers ({len(bet.answers)}):"] + _answer_lines(bet), limit)
+        lines.append("Everyone's answers were posted when the bet locked.")
+    else:
+        lines += [f"All answers ({len(bet.answers)}):"] + _answer_lines(bet)
+    return _chunks(head, lines, limit)  # the winners line fits beside the title, so it starts the first message
 
 
 class BetStore:

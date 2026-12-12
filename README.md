@@ -169,9 +169,9 @@ timestamp (each person sees their own time and a countdown). People answer with
 bet. `/bet-status` shows the bet, how many have joined and your own answer.
 Answers stay hidden until the closing time, which locks them: the bot posts
 everyone's answer in the bet's channel and the bet waits, locked, for the
-owner to announce the winner with `/bet-close winner:@someone` (add `winner2`
-and `winner3` for a tie; winners must have joined). That posts the winner and
-their answer, pings only the winners, and ends the bet so a new one can be
+owner to announce the winners with `/bet-close winners:@someone @someone`
+(@mention one or as many as you like; winners must have joined). That posts the
+winners and their answers, pings only the winners, and ends the bet so a new one can be
 made. `/bet-close` before the closing time locks the answers right away.
 `/bet-cancel` (owner) calls a bet off, open or locked. Saved to `bets.json` in
 the cache folder (override with `BETS_FILE`), so a

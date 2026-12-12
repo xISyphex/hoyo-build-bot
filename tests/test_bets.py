@@ -154,6 +154,11 @@ class MessageTest(unittest.TestCase):
         self.assertEqual(sum(c.count("<@") for c in many), 40)
         self.assertTrue(many[-1].endswith("`/bet-close`."))
 
+    def test_parse_mentions(self):
+        self.assertEqual(bets.parse_mentions("<@2> <@!3>, <@4> and <@2> again"), [2, 3, 4])
+        self.assertEqual(bets.parse_mentions("@a <@&5> 123456789012345678"), [])
+        self.assertEqual(bets.parse_mentions(None), [])
+
     def test_winners(self):
         bet = self._bet({str(FRIEND): "Acheron", str(OTHER): "Castorice"})
         self.assertEqual(bets.winner_ids(bet, [FRIEND, FRIEND, OTHER]), [FRIEND, OTHER])
@@ -171,6 +176,14 @@ class MessageTest(unittest.TestCase):
         self.assertEqual(bets.closed_post(bet, [FRIEND, OTHER]), [
             "**Bet closed: Title**\n\N{TROPHY} Winners: <@2>, <@3>\nWinning answers:\n<@2>: Acheron\n<@3>: Castorice\n"
             "Everyone's answers were posted when the bet locked."])
+        ids = [10 ** 17 + i for i in range(200)]
+        many = bets.closed_post(self._bet({str(u): "y" * 40 for u in ids}), ids)
+        self.assertGreater(len(many), 2)
+        self.assertTrue(all(len(c) <= 2000 for c in many))
+        self.assertTrue(many[0].startswith("**Bet closed: Title**\n\N{TROPHY} Winners: <@100000000000000000>,"))
+        winners_part = "\n".join(many).split("Winning answers:")[0]
+        self.assertEqual(winners_part.count("<@"), 200)
+        self.assertEqual("\n".join(many).count("<@"), 600)  # winners line, winning answers, all answers
 
 
 def _not_found():
@@ -234,10 +247,6 @@ class _Bot:
 def _interaction(bot, user_id):
     return SimpleNamespace(client=bot, user=SimpleNamespace(id=user_id, display_name="Someone"), guild_id=GUILD,
                            channel_id=CHANNEL, response=_Response(), followup=_Followup())
-
-
-def _user(uid):
-    return SimpleNamespace(id=uid, mention=f"<@{uid}>")
 
 
 def run(coro):
@@ -321,12 +330,12 @@ class CommandTest(unittest.TestCase):
         self.assertIn("waiting for its winner", blocked.response.sent[0][0])
 
         nope = _interaction(self.bot, OWNER)
-        run(bet_close_command.callback(nope, _user(OTHER)))
+        run(bet_close_command.callback(nope, "<@3>"))
         self.assertIn("<@3> didn't join", nope.response.sent[0][0])
         self.assertIsNotNone(self.bot.bets.get(GUILD))
 
         close = _interaction(self.bot, OWNER)
-        run(bet_close_command.callback(close, _user(FRIEND)))
+        run(bet_close_command.callback(close, "<@2>"))
         text, kwargs = self.bot.channel.sent[-1]
         self.assertTrue(text.startswith("**Bet closed: Next 5-star?**\n\N{TROPHY} Winner: <@2>\nWinning answer: Castorice"))
         self.assertIn("posted when the bet locked", text)
@@ -341,10 +350,10 @@ class CommandTest(unittest.TestCase):
         for uid, answer in ((FRIEND, "a"), (OTHER, "b"), (OUTSIDER, "c")):
             self.bot.bets.answer(GUILD, uid, answer, NOW)
         friend = _interaction(self.bot, FRIEND)
-        run(bet_close_command.callback(friend, _user(FRIEND)))
+        run(bet_close_command.callback(friend, "<@2>"))
         self.assertIn("Only the bot's owner", friend.response.sent[0][0])
         close = _interaction(self.bot, OWNER)
-        run(bet_close_command.callback(close, _user(FRIEND), _user(OUTSIDER)))
+        run(bet_close_command.callback(close, "<@2> and <@!4> <@2>"))
         text, kwargs = self.bot.channel.sent[-1]
         self.assertIn("Winners: <@2>, <@4>", text)
         self.assertIn("All answers (3):\n<@2>: a\n<@3>: b\n<@4>: c", text)
@@ -352,9 +361,33 @@ class CommandTest(unittest.TestCase):
         self.assertIn("locked them first", close.followup.sent[-1][0])
         self.assertIsNone(self.bot.bets.get(GUILD))
 
+    def test_close_needs_mentions(self):
+        self.bot.bets.create(GUILD, CHANNEL, OWNER, "t", "d", NOW + dt.timedelta(days=30), NOW)
+        self.bot.bets.answer(GUILD, FRIEND, "a", NOW)
+        close = _interaction(self.bot, OWNER)
+        run(bet_close_command.callback(close, "Friend"))
+        self.assertEqual(close.response.sent[0][0], "Mention the winners with @, e.g. `/bet-close winners:@name @name`")
+        self.assertIsNotNone(self.bot.bets.get(GUILD))
+        self.assertEqual(self.bot.channel.sent, [])
+
+    def test_close_many_winners_pings_each_once(self):
+        ids = [10 ** 17 + i for i in range(150)]
+        self.bot.bets.create(GUILD, CHANNEL, OWNER, "t", "d", NOW + dt.timedelta(days=30), NOW)
+        for uid in ids:
+            self.bot.bets.answer(GUILD, uid, "x" * 50, NOW)
+        close = _interaction(self.bot, OWNER)
+        run(bet_close_command.callback(close, " ".join(f"<@{u}>" for u in ids)))
+        sent = self.bot.channel.sent
+        self.assertGreater(len(sent), 2)
+        self.assertTrue(all(len(text) <= 2000 for text, _ in sent))
+        pinged = [u.id for _, kw in sent for u in kw["allowed_mentions"].users or []]
+        self.assertEqual(pinged, ids)  # every winner once, in order
+        self.assertLessEqual(len(close.followup.sent[-1][0]), 2000)
+        self.assertIsNone(self.bot.bets.get(GUILD))
+
     def test_close_without_bet(self):
         close = _interaction(self.bot, OWNER)
-        run(bet_close_command.callback(close, _user(FRIEND)))
+        run(bet_close_command.callback(close, "<@2>"))
         self.assertIn("no bet", close.response.sent[0][0])
 
     def test_only_owner_creates_and_cancels(self):

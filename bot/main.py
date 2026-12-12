@@ -1866,13 +1866,11 @@ async def bet_command(interaction: discord.Interaction, answer: app_commands.Ran
     await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-@app_commands.command(name="bet-close", description="Announce the winner of the bet and end it (owner only)")
-@app_commands.describe(winner="Who won (must have joined the bet)", winner2="Another winner, for a tie",
-                       winner3="A third winner, for a tie")
+@app_commands.command(name="bet-close", description="Announce the winners of the bet and end it (owner only)")
+@app_commands.describe(winners="Who won: @mention them, as many as you like (they must have joined the bet)")
 @app_commands.allowed_installs(guilds=True, users=False)
 @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
-async def bet_close_command(interaction: discord.Interaction, winner: discord.User,
-                            winner2: discord.User | None = None, winner3: discord.User | None = None) -> None:
+async def bet_close_command(interaction: discord.Interaction, winners: str) -> None:
     bot: HoyoBot = interaction.client  # type: ignore[assignment]
     if not bot.access.is_owner(interaction.user.id):
         await interaction.response.send_message(BET_OWNER_ONLY, ephemeral=True)
@@ -1881,8 +1879,13 @@ async def bet_close_command(interaction: discord.Interaction, winner: discord.Us
     if bet is None:
         await interaction.response.send_message("There's no bet running in this server.", ephemeral=True)
         return
+    named = bets.parse_mentions(winners)
+    if not named:
+        await interaction.response.send_message(
+            "Mention the winners with @, e.g. `/bet-close winners:@name @name`", ephemeral=True)
+        return
     try:
-        winners = bets.winner_ids(bet, [w.id for w in (winner, winner2, winner3) if w is not None])
+        chosen = bets.winner_ids(bet, named)
     except bets.BetError as exc:
         await interaction.response.send_message(str(exc), ephemeral=True,
                                                 allowed_mentions=discord.AllowedMentions.none())
@@ -1890,13 +1893,17 @@ async def bet_close_command(interaction: discord.Interaction, winner: discord.Us
     was_open = not bet.locked
     await interaction.response.defer(ephemeral=True, thinking=True)
     bot.bets.lock(interaction.guild_id)  # no answer can come in while the result is posted
-    chunks = bets.closed_post(bet, winners)
+    chunks = bets.closed_post(bet, chosen)
     try:
         channel = await _channel(bot, bet.channel)
-        await channel.send(chunks[0], allowed_mentions=discord.AllowedMentions(
-            users=[discord.Object(u) for u in winners], everyone=False, roles=False, replied_user=False))
-        for chunk in chunks[1:]:  # the winners are pinged once, in the first message
-            await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+        pinged: set[int] = set()
+        for chunk in chunks:  # each winner is pinged once, where the winners line names them (the first message,
+            # unless there are so many that the line carries on); nobody else is pinged
+            ping = [u for u in chosen if u not in pinged and f"<@{u}>" in chunk]
+            pinged.update(ping)
+            await channel.send(chunk, allowed_mentions=discord.AllowedMentions(
+                users=[discord.Object(u) for u in ping], everyone=False, roles=False, replied_user=False)
+                if ping else discord.AllowedMentions.none())
     except (discord.NotFound, discord.Forbidden) as exc:
         log.info("Couldn't post the closed bet in channel %s: %s", bet.channel, exc)
         bot.bets.remove(interaction.guild_id)
@@ -1911,8 +1918,10 @@ async def bet_close_command(interaction: discord.Interaction, winner: discord.Us
             ephemeral=True)
         return
     bot.bets.remove(interaction.guild_id)
-    names = ", ".join(f"<@{u}>" for u in winners)
-    text = f"Closed **{bet.title}** and announced {'the winner' if len(winners) == 1 else 'the winners'}: {names}."
+    names = ", ".join(f"<@{u}>" for u in chosen)
+    text = f"Closed **{bet.title}** and announced {'the winner' if len(chosen) == 1 else 'the winners'}: {names}."
+    if len(text) > 1800:
+        text = f"Closed **{bet.title}** and announced the {len(chosen)} winners."
     if was_open:
         text += " Its answers were still open, so I locked them first."
     text += " You can make a new bet now."
