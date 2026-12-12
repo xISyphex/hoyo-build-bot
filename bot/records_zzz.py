@@ -21,34 +21,54 @@ from .records import Enemy, Member, Record, Team
 
 W = rc.W  # as wide as the other games' records
 BADGES = Path(__file__).parent / "record_badges"  # each mode's emblem, from the game (zzz-<mode>.png)
-BADGE_H = 66
-PAD = 24
-GAP = 14
-INNER = 16  # a mode panel's padding round its teams
-MON_W, MON_H = 104, 108  # an agent's monitor, near square so a round icon's square loses little
-MON_GAP = 10
-BANGBOO = 68
-HEAD = 88  # a mode panel's header
-LABEL_H = 34  # a team's name over its monitors
-CHIPS_H = 40  # a team's results under them
+# Discord shows the card about 550px wide, a third of its size: its type is set large for that (Syphex: "kinda hard
+# to read at first glance" at the build card's sizes), and the empty room round it kept small.
+BADGE_H = 84
+PAD = 18
+GAP = 12
+INNER = 14  # a mode panel's padding round its teams
+MON_W, MON_H = 116, 120  # an agent's monitor, near square so a round icon's square loses little
+MON_GAP = 8
+BANGBOO = 78
+HEAD = 112  # a mode panel's header
+LABEL_H = 42  # a team's name over its monitors
+CHIPS_H = 58  # a team's results under them
 TEAM_H = LABEL_H + 8 + MON_H + 10 + CHIPS_H
-FOE_H = 330  # the boss's screen over the agents: its whole picture, and its name, level and HP over its foot
-CHANGE_H = 20  # and a line more under the HP for its change since the boss last came, when it has one
+FOE_H = 320  # the boss's screen over the agents: its whole picture, and its name, level and HP over its foot
+CHANGE_H = 30  # and a line more under the HP for its change since the boss last came, when it has one
+LINE = 36  # a line of the boss's name, level and HP on its band
+SILK_SIZE = 15  # the printed labels (the build card's are 11)
+SILK_DY = 5  # from a label's middle down to its baseline
 ART_FADE = 0.8  # the picture at most this opaque, fading further towards the text at its foot
 UP, DOWN, SAME = (110, 226, 120), (255, 96, 96), (150, 146, 168)  # more HP than last time, less, the same
-ROWS_PAD = 12  # Shiyu Defense's enemy rows: their padding on the boss's screen
-ROWS_HEAD = 26  # the "ENEMIES · 3 WAVES" line over them
-ROW_H = 46  # an enemy's row: portrait, name and HP, then its rank (and the boss's HP change)
-ROWS_ART = 120  # the boss's picture shows at least this much above the rows
-PORT = 38  # the portrait's size
+ROWS_PAD = 10  # Shiyu Defense's enemy rows: their padding on the boss's screen
+ROWS_HEAD = 34  # the "ENEMIES · 3 WAVES" line over them
+ROW_H = 60  # an enemy's row: portrait, name and HP, then its rank (and the boss's HP change)
+ROWS_ART = 36  # the boss's picture shows at least this much above the rows (it shows through them too)
+PORT = 50  # the portrait's size
+ROW_FONT = 21  # an enemy's name and HP
 BOSS_FADE = 0.55  # the boss behind the rows at most this opaque, fainter where the rows are
 RANK_COLOR = {"boss": (255, 120, 96), "elite": (200, 150, 255)}  # the tag and the portrait's rim
-STAGE_H = 40  # the line over a stage of its own (Adversity Mode)
-SIDE_W = 150  # a stage's own numbers, as readouts beside its cartridge
-SIDE_H = 200  # and at most this tall, centred on it
+STAGE_H = 48  # the line over a stage of its own (Adversity Mode)
+SIDE_W = 190  # a stage's own numbers, as readouts beside its cartridge
+SIDE_H = 220  # and at most this tall, centred on it
 MODE_LAMP = {"sd": (94, 200, 255), "da": (255, 86, 86)}  # each mode's pilot lamp
 RARITY_GLASS = {5: ((150, 108, 30), (40, 28, 8)), 4: ((104, 58, 150), (28, 14, 44))}  # S gold, A purple: top, bottom
 LETTERS = {5: "S", 4: "A"}
+
+
+@functools.lru_cache(maxsize=None)
+def _font(size: int, weight: int = 700, italic: bool = False):
+    return z._rubik(size, weight, italic)
+
+
+def _silk(draw: ImageDraw.ImageDraw, xy, text: str, color=z.SILK, centre: bool = False, size: int = SILK_SIZE) -> None:
+    """A letter-spaced label printed on the console (z._silk, larger), xy its left end (its middle, centre) at its
+    baseline."""
+    x, y = xy
+    if centre:
+        x -= _label_w(draw, text, size) / 2
+    base._spaced(draw, (x, y), text, _font(size), color, 2.4 * size / 11, "ls")
 
 
 def _console(w: int, h: int) -> Image.Image:
@@ -120,15 +140,16 @@ def _stars(value: str) -> tuple[int, int] | None:
         return None
 
 
+READ = _font(31, 600)  # a readout's value
 UNLABELLED = {"score", "time", "rating"}  # plain numbers, no printed label (Syphex's pick)
 VALUE_COLOR = {"score": z.AMBER, "top": z.TEAL, "time": z.TEAL, "stars": z.AMBER}
 
 
 def _readout_w(draw: ImageDraw.ImageDraw, label: str, value: str) -> int:
     if label.lower() == "rating":
-        return 64
-    shown = len(label) * 9 if label.lower() not in UNLABELLED else 0
-    return round(max(draw.textlength(value, font=z.FONTS.read), shown) + 36)
+        return 80
+    shown = _label_w(draw, label.upper(), 13) if label.lower() not in UNLABELLED else 0
+    return round(max(draw.textlength(value, font=READ), shown) + 44)
 
 
 @functools.lru_cache(maxsize=None)
@@ -152,16 +173,16 @@ def _readout(card: Image.Image, box, label: str, value: str, big: bool = False, 
     if key in UNLABELLED or big:  # the readouts beside a stage show just their value
         mid = (sy0 + sy1) / 2
     else:
-        z._silk(draw, (cx, sy0 + 14), label.upper(), centre=True)
-        mid = (sy0 + 18 + sy1) / 2
+        _silk(draw, (cx, sy0 + 19), label.upper(), centre=True, size=13)
+        mid = (sy0 + 24 + sy1) / 2
     if key == "rating":
-        _rating(card, value, cx, mid, 24 if big else 20, foil)
+        _rating(card, value, cx, mid, 30 if big else 26, foil)
         return
     stars = _stars(value) if key == "stars" else None
     if stars:
-        _sockets(card, cx, mid, *stars, r=(18 if big else 11) if stars_style else (13 if big else 9), style=stars_style)
+        _sockets(card, cx, mid, *stars, r=(25 if big else 14) if stars_style else (17 if big else 12), style=stars_style)
         return
-    font = z._rubik(30, 700) if big else z.FONTS.read
+    font = _font(44) if big else READ
     if key in ("top", "adversity top"):  # coloured like the ranking badge: platinum foil for the top 1%, else gold
         foil = _percent(value) <= 1
     if foil:
@@ -179,7 +200,7 @@ def _rating(card: Image.Image, letter: str, cx: float, cy: float, r: float, holo
 BUTTON_FACE = {5: (z.AMBER, (14, 10, 22)), 4: ((168, 112, 236), (250, 246, 255)),  # S gold, A purple, B blue:
                3: ((84, 150, 236), (250, 246, 255))}  # face, text
 BUTTON_GREY = ((70, 66, 86), (200, 196, 220))  # the rank not known
-BUTTON_FONT = 12
+BUTTON_FONT = 16
 
 
 def _button(card: Image.Image, box, parts: list[tuple[str, int | None]]) -> None:
@@ -192,7 +213,7 @@ def _button(card: Image.Image, box, parts: list[tuple[str, int | None]]) -> None
     font = z._rubik(BUTTON_FONT * k, 800, True)
     layer = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
     grad = Image.linear_gradient("L").resize((w * k, h * k))
-    widths = [ImageDraw.Draw(layer).textlength(t, font=font) + 7 * k for t, _ in parts]
+    widths = [ImageDraw.Draw(layer).textlength(t, font=font) + 8 * k for t, _ in parts]
     scale = w * k / sum(widths)
     edges, x = [], 0.0
     for wd in widths:
@@ -235,22 +256,22 @@ def _monitor(card: Image.Image, member: Member, icon: Image.Image | None, x: int
     glass = Image.composite(Image.new("RGBA", (gw, gh), bottom + (255,)), Image.new("RGBA", (gw, gh), top + (255,)), grad)
     if icon is not None:
         glass.alpha_composite(rc._cover(icon, gw, gh, top=False))  # HoYoLAB's square agent picture, uncropped
-    shade = Image.linear_gradient("L").resize((gw, 30)).point(lambda v: min(235, round(v * 1.6)))  # dark under the level
-    strip = Image.new("RGBA", (gw, 30), (6, 6, 10, 255))
+    shade = Image.linear_gradient("L").resize((gw, 38)).point(lambda v: min(235, round(v * 1.6)))  # dark under the level
+    strip = Image.new("RGBA", (gw, 38), (6, 6, 10, 255))
     strip.putalpha(shade)
-    glass.alpha_composite(strip, (0, gh - 30))
+    glass.alpha_composite(strip, (0, gh - 38))
     mask = Image.new("L", (gw, gh), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, gw - 1, gh - 1), 5, fill=255)
     card.paste(glass, (sx0, sy0), mask)
     z._scanlines(card, (sx0, sy0, sx1, sy1), 34)
     draw = ImageDraw.Draw(card)
     if member.level:
-        draw.text((sx0 + 6, sy1 - 9), "LV", font=z.FONTS.silk, fill=(196, 192, 214), anchor="ls")
-        draw.text((sx0 + 23, sy1 - 8), str(member.level), font=z._rubik(14, 700), fill=base.TEXT, anchor="ls")
+        draw.text((sx0 + 7, sy1 - 9), "LV", font=_font(14), fill=(196, 192, 214), anchor="ls")
+        draw.text((sx0 + 29, sy1 - 8), str(member.level), font=_font(20), fill=base.TEXT, anchor="ls")
     parts = _button_parts(member) if button else []
     if parts:
-        bw = round(sum(draw.textlength(t, font=z._rubik(BUTTON_FONT, 800, True)) + 7 for t, _ in parts)) + 2
-        _button(card, (sx0 + 4, sy0 + 4, sx0 + 4 + bw, sy0 + 22), parts)
+        bw = round(sum(draw.textlength(t, font=_font(BUTTON_FONT, 800, True)) + 8 for t, _ in parts)) + 2
+        _button(card, (sx0 + 4, sy0 + 4, sx0 + 4 + bw, sy0 + 28), parts)
 
 
 def _percent(value: str) -> float:
@@ -297,40 +318,42 @@ def _foil_text(card: Image.Image, xy, value: str, font, anchor: str) -> None:
     card.paste(foil, box[:2], mask.crop(box))
 
 
+CHIP = _font(35)  # a team's score and time
+
+
 def _chips(card: Image.Image, chips: list[tuple[str, str]], cx: float, cy: float, mode: str, stars_style: str = "") -> None:
     """A team's results in a row: the rating lamp, the stars as lamps, the score and time as printed readings."""
     draw = ImageDraw.Draw(card)
-    f = z.FONTS
     parts = []  # (width, drawer)
     for kind, value in chips:
         if kind == "rating":
             continue  # the score's colour tells the rating
         if kind == "stars" and _stars(value):
             got, of = _stars(value)
-            r = 11 if stars_style else 7  # the star badges bigger than the lamps
+            r = 16 if stars_style else 11  # the star badges bigger than the lamps
             w = of * (2 * r + 6) - 6
             parts.append((w, lambda x, got=got, of=of, w=w, r=r: _sockets(card, x + w / 2, cy, got, of, r, stars_style)))
         else:
             label = "" if kind in UNLABELLED else kind.upper()
-            lw = sum(draw.textlength(ch, font=f.silk) for ch in label) + 2.4 * (len(label) - 1) + 8 if label else 0
-            w = lw + draw.textlength(value, font=f.mid)
+            lw = _label_w(draw, label) + 8 if label else 0
+            w = lw + draw.textlength(value, font=CHIP)
             color = VALUE_COLOR.get(kind, base.TEXT)
 
             def put(x, kind=kind, label=label, value=value, lw=lw, color=color):
                 if label:
-                    z._silk(draw, (x, cy + 4), label)
+                    _silk(draw, (x, cy + SILK_DY), label)
                 if kind == "score":
-                    _score_text(card, (x + lw, cy + 1), value, f.mid, mode)
+                    _score_text(card, (x + lw, cy + 1), value, CHIP, mode)
                 else:
-                    draw.text((x + lw, cy + 1), value, font=f.mid, fill=color, anchor="lm")
+                    draw.text((x + lw, cy + 1), value, font=CHIP, fill=color, anchor="lm")
             parts.append((w, put))
-    pad, gap = 12, 10  # each result on its own dark see-through pill, so it reads on any boss picture
+    pad, gap = 16, 12  # each result on its own dark see-through pill, so it reads on any boss picture
     total = sum(w + 2 * pad for w, _ in parts) + gap * (len(parts) - 1)
     x = cx - total / 2
     pill = Image.new("RGBA", card.size, (0, 0, 0, 0))
     pd = ImageDraw.Draw(pill)
     for w, _ in parts:
-        pd.rounded_rectangle((x, cy - 15, x + w + 2 * pad, cy + 15), radius=15, fill=(8, 8, 14, 175), outline=(255, 255, 255, 28))
+        pd.rounded_rectangle((x, cy - 22, x + w + 2 * pad, cy + 22), radius=22, fill=(8, 8, 14, 175), outline=(255, 255, 255, 28))
         x += w + 2 * pad + gap
     card.alpha_composite(pill)
     x = cx - total / 2
@@ -360,13 +383,15 @@ def _rows_h(team: Team) -> int:
 
 def _foes_h(record: Record) -> int:
     """The boss's screen's height on this record's battles: 0 without bosses, a line taller when any boss has an HP
-    change to show, taller still when a battle's every enemy has a row on it (every screen as tall, each showing only
-    its own lines)."""
+    change to show; when a battle's every enemy has a row on it, as tall as the most rows need with a little of the
+    boss above them (every screen as tall, each showing only its own lines)."""
     foes = [e for t in record.teams for e in t.enemies]
     if not foes:
         return 0
     rows = max(map(_rows_h, record.teams), default=0)
-    return max(FOE_H + (CHANGE_H if any(map(_has_change, foes)) else 0), 2 * ROWS_PAD + rows + ROWS_ART if rows else 0)
+    if rows:  # as tall as the most rows need, the boss showing above and through them
+        return 2 * ROWS_PAD + rows + ROWS_ART
+    return FOE_H + (CHANGE_H if any(map(_has_change, foes)) else 0)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -436,13 +461,12 @@ def _foe(card: Image.Image, foe: Enemy | None, pic: Image.Image | None, box) -> 
     if pic is not None:
         screen.alpha_composite(_foe_art(pic, w - 8, hh - 6), (4, 2))
     draw = ImageDraw.Draw(card)
-    f = z.FONTS
     if foe is None:  # the game data doesn't know it, and HoYoLAB sent no picture
-        z._silk(draw, ((sx0 + sx1) / 2, (sy0 + sy1) / 2 + 4), "BOSS NOT KNOWN YET", centre=True)
+        _silk(draw, ((sx0 + sx1) / 2, (sy0 + sy1) / 2 + SILK_DY), "BOSS NOT KNOWN YET", centre=True)
         return
     has_change = _has_change(foe)
     lines = (1 if foe.name else 0) + (1 if foe.level or foe.hp else 0) + (1 if has_change else 0)
-    band = 16 + 28 * lines if lines else 0
+    band = 18 + LINE * lines if lines else 0
     if band:  # the dark band the text sits on, rising softly out of the picture
         rise = 70
         ramp = Image.linear_gradient("L").resize((w, band + rise)).point(lambda v: round(min(1, v / 90) * 232))
@@ -453,51 +477,51 @@ def _foe(card: Image.Image, foe: Enemy | None, pic: Image.Image | None, box) -> 
     card.alpha_composite(screen, (sx0, sy0))
     draw = ImageDraw.Draw(card)
     mid = (sx0 + sx1) / 2
-    y = sy1 - band + 22
+    y = sy1 - band + 27
     if foe.name:
-        font = z._rubik(19, 800)
-        for size in (19, 17, 15):
-            font = z._rubik(size, 800)
+        font = _font(26, 800)
+        for size in (26, 24, 22, 20, 18):
+            font = _font(size, 800)
             if draw.textlength(foe.name.upper(), font=font) <= w - 20:
                 break
         name = base._fit_text(draw, _typeable(foe.name.upper(), font), font, w - 20)
         draw.text((mid, y), name, font=font, fill=base.TEXT, anchor="mm")
-        y += 28
+        y += LINE
     if foe.level or foe.hp:
         parts = []  # (label, value, colour)
         if foe.level:
             parts.append(("LV", str(foe.level), base.TEXT))
         if foe.hp:
             parts.append(("HP", _hp(foe), z.AMBER))
-        label_w = lambda t: sum(draw.textlength(ch, font=f.silk) for ch in t) + 2.4 * (len(t) - 1)  # noqa: E731
-        for size in (20, 18, 16):
-            big = z._rubik(size, 700)
-            widths = [label_w(a) + 6 + draw.textlength(b, font=big) for a, b, _ in parts]
-            if sum(widths) + 18 * (len(parts) - 1) <= w - 16:
+        for size in (28, 26, 24, 22):
+            big = _font(size)
+            widths = [_label_w(draw, a) + 7 + draw.textlength(b, font=big) for a, b, _ in parts]
+            if sum(widths) + 22 * (len(parts) - 1) <= w - 16:
                 break
-        x = mid - (sum(widths) + 18 * (len(parts) - 1)) / 2
+        x = mid - (sum(widths) + 22 * (len(parts) - 1)) / 2
         for (label, value, colour), pw in zip(parts, widths):
-            z._silk(draw, (x, y + 4), label)
-            draw.text((x + label_w(label) + 6, y + 1), value, font=big, fill=colour, anchor="lm")
-            x += pw + 18
-        y += 28
+            _silk(draw, (x, y + SILK_DY), label)
+            draw.text((x + _label_w(draw, label) + 7, y + 1), value, font=big, fill=colour, anchor="lm")
+            x += pw + 22
+        y += LINE
     if has_change:  # "+12.5%  VS 30 OCT · V3.3"
-        cf = z._rubik(16, 700)
+        cf = _font(22)
         text, colour = _change(foe.change, cf)
         tw = draw.textlength(text, font=cf)
         vs = f"VS {foe.prev_season.upper()}" if foe.prev_season else ""
-        vw = sum(draw.textlength(ch, font=f.silk) for ch in vs) + 2.4 * (len(vs) - 1) if vs else 0
-        if vs and tw + 10 + vw > w - 16:
+        vw = _label_w(draw, vs)
+        if vs and tw + 12 + vw > w - 16:
             vs, vw = "", 0
-        x = mid - (tw + (10 + vw if vs else 0)) / 2
+        x = mid - (tw + (12 + vw if vs else 0)) / 2
         draw.text((x, y), text, font=cf, fill=colour, anchor="lm")
         if vs:
-            z._silk(draw, (x + tw + 10, y + 4), vs)
+            _silk(draw, (x + tw + 12, y + SILK_DY), vs)
 
 
-def _label_w(draw: ImageDraw.ImageDraw, text: str) -> float:
-    """A silkscreen label's width (see z._silk)."""
-    return sum(draw.textlength(ch, font=z.FONTS.silk) for ch in text) + 2.4 * (len(text) - 1) if text else 0
+def _label_w(draw: ImageDraw.ImageDraw, text: str, size: int = SILK_SIZE) -> float:
+    """A silkscreen label's width (see _silk)."""
+    font = _font(size)
+    return sum(draw.textlength(ch, font=font) for ch in text) + 2.4 * size / 11 * (len(text) - 1) if text else 0
 
 
 def _short(name: str) -> str:
@@ -538,40 +562,42 @@ def _enemy_row(card: Image.Image, foe: Enemy, pic: Image.Image | None, x0: float
     boss, its HP change since it last came)."""
     _portrait(card, foe, pic, x0, y + (ROW_H - PORT) / 2)
     draw = ImageDraw.Draw(card)
-    tx = x0 + PORT + 10
+    tx = x0 + PORT + 12
     change = _has_change(foe)
     two = bool(foe.rank or change)
-    y1 = y + (15 if two else ROW_H / 2)
-    y2 = y + 34
-    nf = z._rubik(16, 700)
-    value, hp_w, big = (_hp(foe) if foe.hp else ""), 0, nf
-    name = _typeable(foe.name or "Unknown", nf)
-    names = [name, _short(name)]
-    room = 0
-    for size in (16, 15, 14, 13):  # the HP's digits get smaller before the name is cut short
-        big = z._rubik(size, 700)
-        hp_w = _label_w(draw, "HP") + 5 + draw.textlength(value, font=big) if value else 0
-        room = x1 - tx - hp_w - 12
-        if any(draw.textlength(n, font=nf) <= room for n in names):
-            break
-    name = next((n for n in names if draw.textlength(n, font=nf) <= room), base._fit_text(draw, names[-1], nf, room))
+    y1 = y + (19 if two else ROW_H / 2)
+    y2 = y + 44
+    value = _hp(foe) if foe.hp else ""
+    full = _typeable(foe.name or "Unknown", _font(ROW_FONT))
+    small = ROW_FONT - 3
+
+    def hp_width(size: int) -> float:
+        return _label_w(draw, "HP") + 6 + draw.textlength(value, font=_font(size)) if value else 0
+
+    # the whole name if it fits: the HP's digits get smaller first, then the name a little; else the name's own part
+    tries = [(full, ROW_FONT, h) for h in range(ROW_FONT, small - 1, -1)] + [(full, n, small) for n in range(ROW_FONT - 1, small - 1, -1)]
+    tries += [(_short(full), ROW_FONT, h) for h in range(ROW_FONT, small - 1, -1)]
+    name, size, hsize = next(((t, n, h) for t, n, h in tries if draw.textlength(t, font=_font(n)) <= x1 - tx - hp_width(h) - 12),
+                             (_short(full), ROW_FONT, small))
+    nf, big, hp_w = _font(size), _font(hsize), hp_width(hsize)
+    name = base._fit_text(draw, name, nf, x1 - tx - hp_w - 12)
     draw.text((tx, y1), name, font=nf, fill=base.TEXT, anchor="lm")
     if value:
         hx = x1 - hp_w
-        z._silk(draw, (hx, y1 + 4), "HP")
-        draw.text((hx + _label_w(draw, "HP") + 5, y1 + 1), value, font=big, fill=z.AMBER, anchor="lm")
+        _silk(draw, (hx, y1 + SILK_DY), "HP")
+        draw.text((hx + _label_w(draw, "HP") + 6, y1 + 1), value, font=big, fill=z.AMBER, anchor="lm")
     x = tx
     if foe.rank:
-        z._silk(draw, (x, y2 + 4), foe.rank.upper(), RANK_COLOR[foe.rank])
+        _silk(draw, (x, y2 + SILK_DY), foe.rank.upper(), RANK_COLOR[foe.rank])
         x += _label_w(draw, foe.rank.upper()) + 12
     if change:  # "+12.5%  VS 30 OCT · V3.3"
-        cf = z._rubik(14, 700)
+        cf = _font(19)
         text, colour = _change(foe.change, cf)
         tw = draw.textlength(text, font=cf)
         draw.text((x, y2 + 1), text, font=cf, fill=colour, anchor="lm")
         vs = f"VS {foe.prev_season.upper()}" if foe.prev_season else ""
         if vs and x + tw + 10 + _label_w(draw, vs) <= x1:
-            z._silk(draw, (x + tw + 10, y2 + 4), vs)
+            _silk(draw, (x + tw + 10, y2 + SILK_DY), vs)
 
 
 def _enemy_rows(card: Image.Image, team: Team, images: dict, box) -> None:
@@ -595,12 +621,12 @@ def _enemy_rows(card: Image.Image, team: Team, images: dict, box) -> None:
     screen.putalpha(ImageChops.multiply(screen.getchannel("A"), mask))
     card.alpha_composite(screen, (sx0, sy0))
     draw = ImageDraw.Draw(card)
-    x0, x1 = sx0 + 14, sx1 - 14
+    x0, x1 = sx0 + 10, sx1 - 10
     y = sy0 + top
     count = max((wv.waves for wv in team.waves), default=0)
     head = "ENEMIES" + (f" · {count} WAVE{'S' if count != 1 else ''}" if count else "")
     cy = y + ROWS_HEAD / 2
-    z._silk(draw, (x0, cy + 4), head, z.TEAL)
+    _silk(draw, (x0, cy + SILK_DY), head, z.TEAL)
     draw.line((x0 + _label_w(draw, head) + 12, cy, x1, cy), fill=(56, 54, 72), width=1)
     y += ROWS_HEAD
     for foe in rows:
@@ -618,8 +644,8 @@ def _team(card: Image.Image, team: Team, images: dict, box, mode: str, stars_sty
         rc._art(card, art, (sx0, sy0, sx1, sy1))
     draw = ImageDraw.Draw(card)
     room = sx1 - sx0 - 24
-    draw.text((sx0 + 12, sy0 + LABEL_H / 2 + 1), base._fit_text(draw, team.label, z._rubik(17, 700), room),
-              font=z._rubik(17, 700), fill=base.TEXT, anchor="lm")
+    draw.text((sx0 + 12, sy0 + LABEL_H / 2 + 1), base._fit_text(draw, team.label, _font(23), room),
+              font=_font(23), fill=base.TEXT, anchor="lm")
     draw.line((sx0 + 8, sy0 + LABEL_H, sx1 - 8, sy0 + LABEL_H), fill=(44, 42, 58), width=1)
     top = sy0 + LABEL_H + 8
     if foes:
@@ -644,9 +670,9 @@ def _team(card: Image.Image, team: Team, images: dict, box, mode: str, stars_sty
 
 def _stage_line(card: Image.Image, text: str, y: float, x0: float, x1: float, color) -> None:
     draw = ImageDraw.Draw(card)
-    w = sum(draw.textlength(ch, font=z.FONTS.silk) for ch in text) + 2.4 * (len(text) - 1)
+    w = _label_w(draw, text, 15)
     mid = (x0 + x1) / 2
-    z._silk(draw, (mid, y + 4), text, color, centre=True)
+    _silk(draw, (mid, y + SILK_DY), text, color, centre=True, size=15)
     draw.line((x0, y, mid - w / 2 - 14, y), fill=base._mix(color, z.BODY, 0.55), width=1)
     draw.line((mid + w / 2 + 14, y, x1, y), fill=base._mix(color, z.BODY, 0.55), width=1)
 
@@ -666,18 +692,17 @@ def _section_h(record: Record) -> int:
 def draw_records(uid: str, records: list[Record], images: dict[str, Image.Image], nickname: str | None = None) -> bytes:
     base.FONTS = base.FONTS or base.Fonts()
     z.FONTS = z.FONTS or z.Fonts()
-    f = z.FONTS
-    top = PAD + 84 + GAP
+    top = PAD + 100 + GAP
     height = top + sum(_section_h(r) + GAP for r in records) - GAP + PAD
     card = _console(W, height)
 
     # the header: a nameplate across the top
-    sx0, sy0, sx1, sy1 = z._bezel(card, (PAD, PAD, W - PAD, PAD + 84), 12, 5)
+    sx0, sy0, sx1, sy1 = z._bezel(card, (PAD, PAD, W - PAD, PAD + 100), 12, 5)
     draw = ImageDraw.Draw(card)
-    draw.text((sx0 + 18, sy0 + 34), "BATTLE RECORDS", font=z._rubik(32, 800), fill=base.TEXT, anchor="ls")
-    z._silk(draw, (sx0 + 20, sy0 + 58), "ZENLESS ZONE ZERO" + (f"  ·  {nickname.upper()}" if nickname else ""))
+    draw.text((sx0 + 18, sy0 + 46), "BATTLE RECORDS", font=_font(44, 800), fill=base.TEXT, anchor="ls")
+    _silk(draw, (sx0 + 20, sy0 + 76), "ZENLESS ZONE ZERO" + (f"  ·  {nickname.upper()}" if nickname else ""), size=16)
     server = base.server_name("zzz", uid)
-    draw.text((sx1 - 16, sy0 + 58), f"{server + ' · ' if server else ''}UID {uid}", font=f.tiny, fill=z.SILK, anchor="rs")
+    draw.text((sx1 - 18, sy0 + 76), f"{server + ' · ' if server else ''}UID {uid}", font=_font(20, 600), fill=z.SILK, anchor="rs")
 
     y = top
     for record in records:
@@ -687,22 +712,22 @@ def draw_records(uid: str, records: list[Record], images: dict[str, Image.Image]
         draw = ImageDraw.Draw(card)
         tx = PAD + 44  # where the title starts: after the mode's emblem from the game, else a pilot lamp
         if (badge := _badge(record.mode)) is not None:
-            card.alpha_composite(badge, (PAD + INNER, y + 44 - BADGE_H // 2))
-            tx = PAD + INNER + badge.width + 12
+            card.alpha_composite(badge, (PAD + INNER, y + HEAD // 2 + 2 - BADGE_H // 2))
+            tx = PAD + INNER + badge.width + 14
         else:
-            _pilot(card, PAD + 26, y + 34, color)
-        draw.text((tx, y + 44), record.title.upper(), font=z._rubik(28, 800), fill=base.TEXT, anchor="ls")
+            _pilot(card, PAD + 26, y + 44, color)
+        draw.text((tx, y + 58), record.title.upper(), font=_font(40, 800), fill=base.TEXT, anchor="ls")
         if record.season:
-            z._silk(draw, (tx + 2, y + 68), base._fit_text(draw, record.season.upper(), f.silk, 520))
+            _silk(draw, (tx + 2, y + 88), base._fit_text(draw, record.season.upper(), _font(16), 600), size=16)
         right = W - PAD - INNER
         top1 = any(label.lower() == "top" and _percent(value) <= 1 for label, value in record.headline)
         for label, value in reversed(record.headline):
             w = _readout_w(draw, label, value)
-            _readout(card, (right - w, y + 14, right, y + 74), label, value, foil=top1 and label.lower() in ("score", "rating"))
+            _readout(card, (right - w, y + 16, right, y + 98), label, value, foil=top1 and label.lower() in ("score", "rating"))
             right -= w + 10
         if record.empty or not record.teams:
             draw = ImageDraw.Draw(card)
-            draw.text((PAD + INNER + 8, y + HEAD + 18), record.empty or "Nothing to show.", font=f.small, fill=z.SILK, anchor="lm")
+            draw.text((PAD + INNER + 8, y + HEAD + 18), record.empty or "Nothing to show.", font=_font(22, 600), fill=z.SILK, anchor="lm")
             y += h + GAP
             continue
         by = y + HEAD
