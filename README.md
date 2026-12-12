@@ -162,20 +162,24 @@ The owner starts a bet with
 `/bet-create title:Who is the next 5-star? description:... closes:2d`. `closes`
 takes a duration (`2d`, `5h`, `1d 12h`, `30m`) or a date (`2026-12-14 20:00`,
 `14.12. 20:00`, read in the owner's `/timezone`, else Europe server time, UTC+1).
-Only one bet runs per server. The bot tags everyone on the access list who is a
-member of the server and posts the bet with its closing time as a Discord
-timestamp (each person sees their own time and a countdown). People answer with
-`/bet answer:...` and change it by betting again; the owner can't join their own
-bet. `/bet-status` shows the bet, how many have joined and your own answer.
-Answers stay hidden until the closing time, which locks them: the bot posts
-everyone's answer in the bet's channel and the bet waits, locked, for the
-owner to announce the winners with `/bet-close winners:@someone @someone`
-(@mention one or as many as you like; winners must have joined). That posts the
-winners and their answers, pings only the winners, and ends the bet so a new one can be
-made. `/bet-close` before the closing time locks the answers right away.
-`/bet-cancel` (owner) calls a bet off, open or locked. Saved to `bets.json` in
-the cache folder (override with `BETS_FILE`), so a
-restart keeps them; a bet whose closing time passed while the bot was off is locked on start.
+A server can have several bets at once; titles (up to 100 characters) must
+differ among its running bets, case ignored. The bot tags everyone on the access
+list who is a member of the server and posts the bet with its closing time as a
+Discord timestamp (each person sees their own time and a countdown) and a short
+guide to the bet commands. People answer with `/bet title:... answer:...`
+(the title autocompletes from the server's open bets) and change it by betting
+again; the owner can't join their own bet. `/bet-info` lists the server's bets
+with their descriptions, when their answers lock and how many joined;
+`/bet-info title:...` shows one bet with everyone's answers and your own. The
+closing time locks the answers: the bot posts everyone's answer in the bet's
+channel and the bet waits, locked, for the owner to announce the winners with
+`/bet-close title:... winners:@someone @someone` (@mention one or as many as you
+like; winners must have joined). That posts the winners and their answers, pings
+only the winners, and ends the bet. `/bet-close` before the closing time locks
+the answers right away. `/bet-cancel title:...` (owner) calls a bet off, open or
+locked. Saved to `bets.json` in the cache folder (override with `BETS_FILE`), so
+a restart keeps them; a bet whose closing time passed while the bot was off is
+locked on start.
 
 ## Characters off the showcase (HoYoLAB)
 
@@ -257,7 +261,7 @@ bot/
   claims.py      Claimed UIDs per Discord user and game, saved as JSON
   scold.py       /scold's enabled people, MVP list and message, saved as JSON
   access.py      Who may use the bot (owner + /access list), saved as JSON
-  bets.py        /bet-create, /bet and /bet-close: closing-time parsing, rules, saved as JSON
+  bets.py        /bet-create, /bet, /bet-info, /bet-close: closing-time parsing, rules, saved as JSON
   set_emojis.py  Uploads gear piece pictures as emojis (text fallback)
   calc/          Star Rail damage engine (port of Fribbels' optimizer) and relic search
   web/           The optimizer website: page, JSON API, sessions, relic import

@@ -1,6 +1,7 @@
-"""Bets: the owner opens one bet per server with /bet-create, people on the access list answer it with /bet (and may
-change their answer by betting again). At the closing time the answers lock and the bot posts everyone's answer; the
-bet stays, locked, until the owner announces the winner with /bet-close (or calls it off with /bet-cancel).
+"""Bets: the owner opens bets in a server with /bet-create, as many as they like as long as the titles differ. People
+on the access list answer one with /bet (and may change their answer by betting again); /bet-info lists the bets or
+shows one with everyone's answers. At the closing time the bet's answers lock and the bot posts them; the bet stays,
+locked, until the owner announces the winners with /bet-close (or calls it off with /bet-cancel).
 
 The bets by server ID to a small JSON file, so a restart doesn't lose them. Everything here is free of
 Discord calls, so the rules can be tested; bot/main.py does the posting."""
@@ -19,7 +20,8 @@ import discord
 
 log = logging.getLogger("hoyo-bot")
 
-MAX_TITLE = 256  # an embed title's limit
+MAX_TITLE = 100  # a slash-command choice's limit, so autocomplete can offer every title
+CHOICE_LIMIT = 100
 MAX_DESCRIPTION = 2000
 MAX_ANSWER = 200
 MAX_AHEAD = dt.timedelta(days=366)
@@ -132,16 +134,19 @@ def announcement(bet: Bet) -> str:
     return f"**New bet!** You have until {stamp(bet.closes)} to decide."
 
 
-HOW_TO = ("Join with `/bet answer:<your answer>`. Changed your mind? Just use `/bet` again before the closing time: your"
-          " new answer replaces the old one. At the closing time the answers lock and everyone's answer is shown;"
-          " then the owner announces the winner with `/bet-close`.")
+def how_to(bet: Bet) -> str:
+    """The short guide to the bet commands under each new bet."""
+    return (f"Join with `/bet title:{bet.title} answer:<your answer>`. Use it again to change your answer until the"
+            f" answers lock (<t:{bet.closes}:R>).\n"
+            f"`/bet-info` lists all bets here; `/bet-info title:{bet.title}` shows everyone's answers.\n"
+            "When the answers lock they're posted here, and the owner then announces the winners.")
 
 
 def announcement_embed(bet: Bet, creator_name: str) -> discord.Embed:
     embed = discord.Embed(title=bet.title, description=bet.description or None, color=0xE0A030)
     embed.add_field(name="Answers lock", value=stamp(bet.closes), inline=False)
-    embed.add_field(name="How to bet", value=HOW_TO, inline=False)
-    embed.set_footer(text=f"Bet made by {creator_name}. Only one bet runs at a time.")
+    embed.add_field(name="How bets work", value=how_to(bet), inline=False)
+    embed.set_footer(text=f"Bet made by {creator_name}.")
     return embed
 
 
@@ -230,13 +235,66 @@ def closed_post(bet: Bet, winners: list[int], limit: int = 2000) -> list[str]:
     return _chunks(head, lines, limit)  # the winners line fits beside the title, so it starts the first message
 
 
+LIST_DESCRIPTION = 300  # how much of each description /bet-info shows in its list of bets
+
+
+def _joined(bet: Bet) -> str:
+    return f"{len(bet.answers)} joined"
+
+
+def info_list(bets: list[Bet], now: dt.datetime, limit: int = 2000) -> list[str]:
+    """/bet-info without a title: each bet of the server with its description, when it locks and how many joined."""
+    if not bets:
+        return ["There are no bets in this server right now."]
+    lines = []
+    for bet in bets:
+        description = clean(bet.description)
+        if len(description) > LIST_DESCRIPTION:
+            description = description[:LIST_DESCRIPTION - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
+        state = (f"answers lock <t:{bet.closes}:R>" if bet.is_open(now)
+                 else "locked, waiting for `/bet-close`")
+        lines += [f"**{bet.title}**" + (f": {description}" if description else ""), f"-# {state} \N{MIDDLE DOT} {_joined(bet)}"]
+    footer = "See a bet and everyone's answers with `/bet-info title:<title>`; join with `/bet title:<title> answer:<your answer>`."
+    count = len(bets)
+    return _chunks(f"**{count} {'bet' if count == 1 else 'bets'} in this server**", lines + [footer], limit)
+
+
+def info_detail(bet: Bet, now: dt.datetime, viewer: int, made_it: bool, limit: int = 2000) -> list[str]:
+    """/bet-info with a title: the bet, its description, when it locks, the viewer's own answer and everyone's."""
+    is_open = bet.is_open(now)
+    lines = [bet.description] if bet.description else []
+    if is_open:
+        lines.append(f"Answers lock {stamp(bet.closes)}.")
+    else:
+        lines.append(f"Answers locked {stamp(bet.closes)}. Waiting for the owner to announce the winners with"
+                     " `/bet-close`.")
+    mine = bet.answers.get(str(viewer))
+    if made_it:
+        lines.append("You made this bet, so you can't join it.")
+    elif mine:
+        lines.append(f"Your answer: {mine}" + (f" (change it with `/bet title:{bet.title} answer:...`)" if is_open else ""))
+    elif is_open:
+        lines.append(f"You haven't joined yet. Use `/bet title:{bet.title} answer:<your answer>`.")
+    else:
+        lines.append("You didn't join this one.")
+    count = len(bet.answers)
+    lines.append("Nobody has joined yet." if not count else f"**Answers ({count}):**")
+    lines += _answer_lines(bet)
+    return _chunks(f"**{bet.title}**" + ("" if is_open else " (locked)"), lines, limit)
+
+
+def key(title: str | None) -> str:
+    """A title as the bets are looked up by: one line, case and runs of spaces ignored."""
+    return clean(title).casefold()
+
+
 class BetStore:
-    """The bet of each server, by server ID, open or locked. A closed or cancelled bet is removed, so a new one can be
-    made."""
+    """The bets of each server, by server ID and then by title (case-insensitive), open or locked, in the order they
+    were made. A closed or cancelled bet is removed, so its title can be used again."""
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self._bets: dict[str, Bet] = {}
+        self._bets: dict[str, dict[str, Bet]] = {}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -245,57 +303,82 @@ class BetStore:
             log.exception("Could not read %s; starting with no bets", self.path)
             self.path.replace(self.path.with_suffix(".broken.json"))
             return
-        if isinstance(data, dict):
-            for guild, raw in data.items():
+        if not isinstance(data, dict):
+            return
+        for guild, raws in data.items():
+            if isinstance(raws, dict):  # the old file: one bet per server
+                raws = [raws]
+            for raw in raws if isinstance(raws, list) else []:
                 try:
                     bet = Bet(**raw)
                     bet.answers = {str(u): str(a) for u, a in (bet.answers or {}).items()}
-                    self._bets[str(guild)] = bet
                 except TypeError:
                     log.warning("Skipping a broken bet for server %s in %s", guild, self.path)
+                    continue
+                self._bets.setdefault(str(guild), {}).setdefault(key(bet.title), bet)
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({g: asdict(b) for g, b in self._bets.items()}, indent=1, sort_keys=True),
-                       encoding="utf-8")
+        data = {g: [asdict(b) for b in bets.values()] for g, bets in self._bets.items() if bets}
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")
         os.replace(tmp, self.path)  # atomic, so a crash never leaves half a file
 
-    def get(self, guild_id: int) -> Bet | None:
-        return self._bets.get(str(guild_id))
+    def all(self, guild_id: int) -> list[Bet]:
+        """The server's bets, open and locked, in the order they were made."""
+        return list(self._bets.get(str(guild_id), {}).values())
 
-    def check_free(self, guild_id: int) -> None:
-        """Raises BetError when the server already has a bet running."""
-        if (bet := self.get(guild_id)) is not None:
-            if bet.locked:
-                raise BetError(f"A bet is still waiting for its winner here: **{bet.title}** (answers locked"
-                               f" {stamp(bet.closes)}). Announce the winner with `/bet-close` or end it with"
-                               " `/bet-cancel` first.")
-            raise BetError(f"A bet is already running here: **{bet.title}**, answers lock {stamp(bet.closes)}."
-                           " Only one bet can run at a time; announce its winner with `/bet-close` or end it with"
-                           " `/bet-cancel`.")
+    def get(self, guild_id: int, title: str | None) -> Bet | None:
+        """The server's bet with this title, case and spacing ignored. A title cut at autocomplete's 100 characters
+        still finds the one bet it starts."""
+        bets = self._bets.get(str(guild_id), {})
+        wanted = key(title)
+        if not wanted:
+            return None
+        if wanted in bets:
+            return bets[wanted]
+        if len(wanted) >= CHOICE_LIMIT:
+            found = [b for k, b in bets.items() if k.startswith(wanted)]
+            if len(found) == 1:
+                return found[0]
+        return None
+
+    def suggest(self, guild_id: int, typed: str | None, now: dt.datetime, open_only: bool = False) -> list[Bet]:
+        """The server's bets whose title contains what was typed (open ones only, if asked), at most 25."""
+        typed = key(typed)
+        return [b for b in self.all(guild_id) if typed in key(b.title) and (b.is_open(now) or not open_only)][:25]
+
+    def check_new(self, guild_id: int, title: str) -> None:
+        """Raises BetError when the server already has a bet with this title."""
+        if (bet := self.get(guild_id, title)) is not None and key(bet.title) == key(title):
+            when = (f"answers locked {stamp(bet.closes)}, waiting for its winners" if bet.locked
+                    else f"answers lock {stamp(bet.closes)}")
+            raise BetError(f"There's already a bet called **{bet.title}** here ({when}). Pick another title, or end"
+                           " that one with `/bet-close` or `/bet-cancel` first.")
 
     def create(self, guild_id: int, channel_id: int, creator_id: int, title: str, description: str,
                closes: dt.datetime, now: dt.datetime) -> Bet:
-        self.check_free(guild_id)
         title, description = clean(title)[:MAX_TITLE], (description or "").strip()[:MAX_DESCRIPTION]
         if not title:
             raise BetError("Give the bet a title.")
+        self.check_new(guild_id, title)
         bet = Bet(title, description, int(closes.timestamp()), channel_id, creator_id, int(now.timestamp()))
-        self._bets[str(guild_id)] = bet
+        self._bets.setdefault(str(guild_id), {})[key(title)] = bet
         self._save()
         return bet
 
-    def answer(self, guild_id: int, user_id: int, text: str, now: dt.datetime, is_owner: bool = False) -> str | None:
-        """Save or replace the user's answer. Returns their previous answer, if any; raises BetError when they can't."""
-        bet = self.get(guild_id)
+    def answer(self, guild_id: int, title: str, user_id: int, text: str, now: dt.datetime,
+               is_owner: bool = False) -> tuple[Bet, str | None]:
+        """Save or replace the user's answer to the bet with this title. Returns the bet and their previous answer,
+        if any; raises BetError when they can't."""
+        bet = self.get(guild_id, title)
         if bet is None:
-            raise BetError("There's no bet running in this server right now.")
+            raise BetError(f"No open bet called \"{clean(title)[:MAX_TITLE]}\". Use `/bet-info` to see the bets.")
         if is_owner or user_id == bet.creator:
             raise BetError("You made this bet, you can't join it.")
         if not bet.is_open(now):
             raise BetError(f"Too late, the answers for **{bet.title}** are locked (since {stamp(bet.closes)})."
-                           " The owner will announce the winner with `/bet-close`.")
+                           " The owner will announce the winners with `/bet-close`.")
         text = clean(text)
         if not text:
             raise BetError("Your answer is empty.")
@@ -304,24 +387,28 @@ class BetStore:
         previous = bet.answers.get(str(user_id))
         bet.answers[str(user_id)] = text
         self._save()
-        return previous
+        return bet, previous
 
-    def due(self, now: dt.datetime) -> list[int]:
-        """The servers whose bet has reached its closing time but isn't locked yet."""
-        return [int(g) for g, b in self._bets.items() if not b.locked and not b.is_open(now)]
+    def due(self, now: dt.datetime) -> list[tuple[int, str]]:
+        """Each bet that has reached its closing time but isn't locked yet, as (server ID, title)."""
+        return [(int(g), b.title) for g, bets in self._bets.items() for b in bets.values()
+                if not b.locked and not b.is_open(now)]
 
-    def lock(self, guild_id: int, posted: bool = False) -> Bet | None:
-        """Lock the server's bet: no more answers. posted says whether everyone's answers went out with it."""
-        bet = self.get(guild_id)
+    def lock(self, guild_id: int, title: str, posted: bool = False) -> Bet | None:
+        """Lock the bet: no more answers. posted says whether everyone's answers went out with it."""
+        bet = self.get(guild_id, title)
         if bet is not None:
             bet.locked, bet.posted = True, bet.posted or posted
             self._save()
         return bet
 
-    def remove(self, guild_id: int) -> Bet | None:
-        """Take the server's bet off (winner announced or cancelled); returns it."""
-        bet = self._bets.pop(str(guild_id), None)
+    def remove(self, guild_id: int, title: str) -> Bet | None:
+        """Take the bet off (winners announced or cancelled); returns it."""
+        bet = self.get(guild_id, title)
         if bet is not None:
+            del self._bets[str(guild_id)][key(bet.title)]
+            if not self._bets[str(guild_id)]:
+                del self._bets[str(guild_id)]
             self._save()
         return bet
 
