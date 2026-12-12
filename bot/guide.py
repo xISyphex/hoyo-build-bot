@@ -156,6 +156,14 @@ def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welco
     )
     section(
         1,
+        "Bets",
+        "A server can have several bets at once. `/bet title: answer:` is your guess; pick the bet from the list."
+        " Changed your mind? Bet again before the answers lock and your new answer replaces the old one. `/bet-info`"
+        " lists the server's bets, `/bet-info title:` shows one with everyone's answers. When the answers lock they're"
+        " posted, then the owner announces the winners with `/bet-close`.\nExample: `/bet title:Next 5-star? answer:Acheron`",
+    )
+    section(
+        1,
         "Other commands",
         "`/help` opens this guide again. `/genshin-patch`, `/hsr-patch` and `/zzz-patch` show the game's current version,"
         " how long it has left and the banners running now; `/timezone` makes their times yours. And `/pat`... pats me. Not that I asked for it, Proxy."
@@ -172,6 +180,10 @@ def guide_message(bot_name: str, per_hour: int, app_id: int | None = None, welco
             " `/hsr-mvp` sets the Star Rail characters everyone ought to own, and `/scold-enable` lets people have me"
             " scold someone with `/scold` for each one they never pulled, in their own words."
             " `/scold-disable` and `/scold-list` manage them."
+            " `/access ping-server` tags everyone with access who is in this server. `/bet-create` starts a bet"
+            " (as many as you like, each with its own title) and tags them; its closing time locks the answers."
+            " `/bet-close title: winners:` announces the winners (@mention as many as you like) and ends it,"
+            " `/bet-cancel title:` calls it off; you can't join your own bets."
             "\nExample: `/access add user:@Proxy`",
         )
 

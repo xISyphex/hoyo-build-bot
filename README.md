@@ -40,7 +40,9 @@ Rajdhani font, bundled in `bot/fonts/` under the SIL Open Font License.
 The bot is private: only its owner (the account that owns the app in the Discord
 Developer Portal, or its team) and the people the owner adds can use it. The
 owner manages the list from Discord with `/access add user:@someone`,
-`/access remove user:@someone` and `/access list`; everyone else gets a short
+`/access remove user:@someone` and `/access list`; `/access ping` tags everyone
+on the list, `/access ping-server` only those who are members of the current
+server (checked one by one, so no members intent is needed). Everyone else gets a short
 "This bot is private" reply that only they can see. The list is saved to
 `access.json` in the cache folder (override with `ACCESS_FILE`). Each person
 can run 15 new lookups per hour (set `LOOKUPS_PER_HOUR` to change it); the
@@ -90,6 +92,7 @@ hour to appear the first time.
 | `CACHE_DIR` | no | Where game data is cached (default `data`). |
 | `ENKA_USER_AGENT` | no | User-Agent sent to Enka.Network. |
 | `CLAIMS_FILE` | no | Where claimed UIDs are saved (default `claims.json` in `CACHE_DIR`). |
+| `BETS_FILE` | no | Where running bets are saved (default `bets.json` in `CACHE_DIR`). |
 | `SCOLD_FILE` | no | Where `/scold-enable` and `/hsr-mvp` are saved (default `scold.json` in `CACHE_DIR`). |
 | `HOYOLAB_LINKS_FILE` | no | Where `/hoyolab link` logins are saved, encrypted (default `hoyolab_links.json` in `CACHE_DIR`). |
 | `HOYOLAB_KEY_FILE` | no | The key for that file, made on first use (default `.hoyolab.key` in the bot's folder, outside `CACHE_DIR`). Without it the links can't be read and people link again. |
@@ -152,6 +155,31 @@ else their `/hsr-claim` showcase, and Fairy tags them: "@someone shame on you
 for not pulling Acheron and Castorice." `/scold-disable` and `/scold-list`
 manage the list. Saved to `scold.json` in the cache folder (override with
 `SCOLD_FILE`).
+
+## Bets (/bet)
+
+The owner starts a bet with
+`/bet-create title:Who is the next 5-star? description:... closes:2d`. `closes`
+takes a duration (`2d`, `5h`, `1d 12h`, `30m`) or a date (`2026-12-14 20:00`,
+`14.12. 20:00`, read in the owner's `/timezone`, else Europe server time, UTC+1).
+A server can have several bets at once; titles (up to 100 characters) must
+differ among its running bets, case ignored. The bot tags everyone on the access
+list who is a member of the server and posts the bet with its closing time as a
+Discord timestamp (each person sees their own time and a countdown) and a short
+guide to the bet commands. People answer with `/bet title:... answer:...`
+(the title autocompletes from the server's open bets) and change it by betting
+again; the owner can't join their own bet. `/bet-info` lists the server's bets
+with their descriptions, when their answers lock and how many joined;
+`/bet-info title:...` shows one bet with everyone's answers and your own. The
+closing time locks the answers: the bot posts everyone's answer in the bet's
+channel and the bet waits, locked, for the owner to announce the winners with
+`/bet-close title:... winners:@someone @someone` (@mention one or as many as you
+like; winners must have joined). That posts the winners and their answers, pings
+only the winners, and ends the bet. `/bet-close` before the closing time locks
+the answers right away. `/bet-cancel title:...` (owner) calls a bet off, open or
+locked. Saved to `bets.json` in the cache folder (override with `BETS_FILE`), so
+a restart keeps them; a bet whose closing time passed while the bot was off is
+locked on start.
 
 ## Characters off the showcase (HoYoLAB)
 
@@ -233,6 +261,7 @@ bot/
   claims.py      Claimed UIDs per Discord user and game, saved as JSON
   scold.py       /scold's enabled people, MVP list and message, saved as JSON
   access.py      Who may use the bot (owner + /access list), saved as JSON
+  bets.py        /bet-create, /bet, /bet-info, /bet-close: closing-time parsing, rules, saved as JSON
   set_emojis.py  Uploads gear piece pictures as emojis (text fallback)
   calc/          Star Rail damage engine (port of Fribbels' optimizer) and relic search
   web/           The optimizer website: page, JSON API, sessions, relic import

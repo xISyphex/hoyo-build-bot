@@ -19,7 +19,7 @@ import genshin
 from discord import app_commands
 from discord.ext import tasks
 
-from . import borrow, matching, news, patch, optimize, records, scold, timezones, web
+from . import bets, borrow, matching, news, patch, optimize, records, scold, timezones, web
 from .access import PRIVATE, AccessList
 from .assets import Assets
 from .claims import ClaimStore
@@ -81,6 +81,7 @@ class HoyoBot(discord.Client):
         self.timezones = timezones.TimezoneStore(os.environ.get("TIMEZONES_FILE", os.path.join(cache_dir, "timezones.json")))
         self.scold = scold.ScoldStore(os.environ.get("SCOLD_FILE", os.path.join(cache_dir, "scold.json")))
         self.access = AccessList(os.environ.get("ACCESS_FILE", os.path.join(cache_dir, "access.json")))
+        self.bets = bets.BetStore(os.environ.get("BETS_FILE", os.path.join(cache_dir, "bets.json")))  # /bet-create
         # New lookups per person per hour (the owner has no limit); the dropdown and buttons don't count.
         self.lookups = LookupLimit(int(os.environ.get("LOOKUPS_PER_HOUR", "15")))
         self.session: aiohttp.ClientSession | None = None
@@ -128,6 +129,7 @@ class HoyoBot(discord.Client):
         self.refresh_assets.start()
         self.warm_calendars.start()
         self.check_news.start()
+        self.lock_bets.start()
         if self.web_config:
             context = web.WebContext(self.assets, self.effective, self.unreleased, web.SessionStore(), self.web_config.base_url)
             try:
@@ -158,6 +160,8 @@ class HoyoBot(discord.Client):
         self.tree.add_command(timezone_command)
         self.tree.add_command(pat_command)
         for command in (scold_enable_command, scold_disable_command, scold_list_command, hsr_mvp_command, scold_command):
+            self.tree.add_command(command)
+        for command in (bet_create_command, bet_command, bet_close_command, bet_cancel_command, bet_info_command):
             self.tree.add_command(command)
         self.add_dynamic_items(PageButton, OpenGuideButton)  # the guide's buttons, also on old messages
         guild_id = os.environ.get("DEV_GUILD_ID")
@@ -218,9 +222,21 @@ class HoyoBot(discord.Client):
                     except discord.HTTPException as exc:
                         log.warning("Couldn't post the %s video to channel %s: %s", game, target, exc)
 
+    @tasks.loop(seconds=30)
+    async def lock_bets(self) -> None:
+        """Locks every bet, of every server, whose closing time has passed and posts its answers; the owner then names
+        the winners with /bet-close. The first run comes right after start-up, so a bet that reached its time while the
+        bot was off is locked then."""
+        for guild_id, title in self.bets.due(dt.datetime.now(dt.timezone.utc)):
+            try:
+                await lock_bet(self, guild_id, title)
+            except Exception:
+                log.exception("Couldn't lock the bet %r in server %s", title, guild_id)
+
     @refresh_assets.before_loop
     @warm_calendars.before_loop
     @check_news.before_loop
+    @lock_bets.before_loop
     async def _wait_ready(self) -> None:
         await self.wait_until_ready()
 
@@ -1595,7 +1611,7 @@ def ping_messages(user_ids: list[int], text: str = "", limit: int = 2000) -> lis
 
 
 class AccessGroup(app_commands.Group):
-    """/access add, remove, list and ping: who besides the owner may use the bot."""
+    """/access add, remove, list, ping and ping-server: who besides the owner may use the bot."""
 
     def __init__(self) -> None:
         super().__init__(name="access", description="Choose who can use this bot (owner only)")
@@ -1683,6 +1699,32 @@ class AccessGroup(app_commands.Group):
         for chunk in chunks[1:]:
             await interaction.followup.send(chunk, allowed_mentions=allowed)
 
+    @app_commands.command(name="ping-server", description="Ping everyone with access who is a member of this server")
+    @app_commands.describe(message="What to tell them")
+    async def ping_server(self, interaction: discord.Interaction, message: str | None = None) -> None:
+        bot: HoyoBot = interaction.client  # type: ignore[assignment]
+        if interaction.guild_id is None:
+            await interaction.response.send_message("Use this in a server; `/access ping` reaches everyone anywhere.",
+                                                    ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        found = await members_here(bot, interaction)
+        if found is None:
+            await interaction.followup.send(NOT_IN_SERVER, ephemeral=True)
+            return
+        ids, skipped = found
+        if not ids:
+            await interaction.followup.send("Nobody on the access list is a member of this server, so I tagged no one.",
+                                            ephemeral=True)
+            return
+        text = (message or "").strip() or f"{interaction.user.display_name} pinged everyone here who can use this bot."
+        summary = f"Tagged {len(ids)} {'person' if len(ids) == 1 else 'people'} with access in this server."
+        if skipped:
+            summary += f" Skipped {skipped} on the access list who aren't members here."
+        await interaction.followup.send(summary, ephemeral=True)
+        for chunk in ping_messages(ids, text):
+            await interaction.followup.send(chunk, allowed_mentions=PING)
+
     @app_commands.command(name="list", description="Show who can use the bot")
     async def list_(self, interaction: discord.Interaction) -> None:
         users = interaction.client.access.users
@@ -1691,6 +1733,283 @@ class AccessGroup(app_commands.Group):
             "Only you can use the bot right now. Add people with `/access add`."
         )
         await interaction.response.send_message(msg[:2000], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+async def _channel(bot, channel_id: int):
+    return bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+
+
+async def lock_bet(bot, guild_id: int, title: str) -> None:
+    """Locks a bet at its closing time: posts everyone's answer in its channel (without pinging them again) and keeps
+    the bet, locked, until the owner names the winners with /bet-close. A channel that's gone or closed to the bot
+    still locks the bet (the answers then come with /bet-close); other errors retry on the next run."""
+    bet = bot.bets.get(guild_id, title)
+    if bet is None or bet.locked:
+        return
+    try:
+        channel = await _channel(bot, bet.channel)
+        for chunk in bets.locked_post(bet):
+            await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+    except (discord.NotFound, discord.Forbidden) as exc:
+        log.warning("Couldn't post the locked bet in channel %s of server %s: %s", bet.channel, guild_id, exc)
+        bot.bets.lock(guild_id, bet.title, posted=False)
+        return
+    except discord.HTTPException as exc:
+        log.warning("Couldn't post the locked bet in server %s yet, trying again soon: %s", guild_id, exc)
+        return
+    bot.bets.lock(guild_id, bet.title, posted=True)
+
+
+async def members_here(bot, interaction: discord.Interaction) -> tuple[list[int], int] | None:
+    """The access list's people who are members of this server (the owners left out), checked one by one over REST,
+    and how many aren't; None when the bot itself isn't a member of the server."""
+    try:
+        guild = await bot.fetch_guild(interaction.guild_id)
+    except discord.HTTPException:
+        return None
+    return await bets.server_members(guild, list(bot.access.users), skip=bot.access.owners)
+
+
+NOT_IN_SERVER = ("I'm not a member of this server (the bot was only added to your account), so I can't see who's"
+                 " here. Invite the bot to the server first.")
+BET_OWNER_ONLY = "Only the bot's owner can make and end bets."
+PING = discord.AllowedMentions(users=True, everyone=False, roles=False)
+
+
+@app_commands.command(name="bet-create", description="Start a bet for everyone with access in this server (owner only)")
+@app_commands.describe(title="What the bet is about", description="Details, rules, what can be answered",
+                       closes="When answers lock: 2d, 5h, 1d 12h, 30m, or a date like 2026-12-14 20:00 or 14.12. 20:00")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
+async def bet_create_command(interaction: discord.Interaction, title: app_commands.Range[str, 1, bets.MAX_TITLE],
+                             description: app_commands.Range[str, 1, bets.MAX_DESCRIPTION], closes: str) -> None:
+    bot: HoyoBot = interaction.client  # type: ignore[assignment]
+    if not bot.access.is_owner(interaction.user.id):
+        await interaction.response.send_message(BET_OWNER_ONLY, ephemeral=True)
+        return
+    if interaction.guild_id is None:
+        await interaction.response.send_message("Use this in a server.", ephemeral=True)
+        return
+    now = dt.datetime.now(dt.timezone.utc)
+    zone_name = bot.timezones.get(interaction.user.id)
+    tz = timezones.zone(zone_name) if zone_name else None
+    try:
+        bot.bets.check_new(interaction.guild_id, title)
+        when = bets.parse_closes(closes, now, tz)
+    except bets.BetError as exc:
+        await interaction.response.send_message(str(exc), ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    found = await members_here(bot, interaction)
+    if found is None:
+        await interaction.followup.send(NOT_IN_SERVER, ephemeral=True)
+        return
+    ids, skipped = found
+    draft = bets.Bet(bets.clean(title)[:bets.MAX_TITLE], description.strip()[:bets.MAX_DESCRIPTION],
+                     int(when.timestamp()), interaction.channel_id, interaction.user.id, int(now.timestamp()))
+    chunks = ping_messages(ids, bets.announcement(draft)) if ids else [bets.announcement(draft)]
+    try:
+        channel = await _channel(bot, interaction.channel_id)
+        for chunk in chunks[:-1]:
+            await channel.send(chunk, allowed_mentions=PING)
+        await channel.send(chunks[-1], embed=bets.announcement_embed(draft, interaction.user.display_name),
+                           allowed_mentions=PING)
+    except discord.HTTPException as exc:
+        log.info("Can't post a bet in channel %s: %s", interaction.channel_id, exc)
+        await interaction.followup.send("I can't post in this channel. Let the bot's role **View Channel**, **Send"
+                                        " Messages** and **Embed Links** here, then try again.", ephemeral=True)
+        return
+    try:
+        bot.bets.create(interaction.guild_id, interaction.channel_id, interaction.user.id, draft.title,
+                        draft.description, when, now)
+    except bets.BetError as exc:
+        await interaction.followup.send(str(exc), ephemeral=True)
+        return
+    text = f"Bet posted. Answers lock {bets.stamp(draft.closes)}. Tagged {len(ids)} {'person' if len(ids) == 1 else 'people'}"
+    text += f" with access; {skipped} on the access list aren't in this server." if skipped else " with access."
+    text += f" When it's decided, announce the winners with `/bet-close title:{draft.title} winners:@...`."
+    if parse_is_date(closes):
+        text += f" (I read your date in {zone_name or 'Europe server time (UTC+1)'}; set yours with `/timezone`.)"
+    await interaction.followup.send(text, ephemeral=True)
+
+
+def parse_is_date(closes: str) -> bool:
+    """Whether the closing time was typed as a date or clock time (read in a time zone) rather than a duration."""
+    return bets.parse_duration(" ".join(closes.split())) is None
+
+
+NONE = discord.AllowedMentions.none()
+
+
+def _bet_choices(bot, interaction: discord.Interaction, current: str, open_only: bool) -> list[app_commands.Choice]:
+    """The server's bets whose title contains what was typed, for a title option's autocomplete."""
+    if interaction.guild_id is None:
+        return []
+    now = dt.datetime.now(dt.timezone.utc)
+    choices = []
+    for bet in bot.bets.suggest(interaction.guild_id, current, now, open_only=open_only):
+        name = bet.title if bet.is_open(now) else f"{bet.title} (locked)"
+        if len(name) > 100:
+            name = bet.title[:99] + "\N{HORIZONTAL ELLIPSIS}"
+        choices.append(app_commands.Choice(name=name, value=bet.title[:bets.CHOICE_LIMIT]))
+    return choices
+
+
+async def open_bet_autocomplete(interaction: discord.Interaction, current: str):
+    return _bet_choices(interaction.client, interaction, current, open_only=True)
+
+
+async def any_bet_autocomplete(interaction: discord.Interaction, current: str):
+    return _bet_choices(interaction.client, interaction, current, open_only=False)
+
+
+def no_bet(title: str) -> str:
+    return f"No bet called \"{bets.clean(title)[:bets.MAX_TITLE]}\" in this server. Use `/bet-info` to see the bets."
+
+
+async def _send_chunks(interaction: discord.Interaction, chunks: list[str]) -> None:
+    """An ephemeral answer in one or more messages, pinging nobody."""
+    await interaction.response.send_message(chunks[0], ephemeral=True, allowed_mentions=NONE)
+    for chunk in chunks[1:]:
+        await interaction.followup.send(chunk, ephemeral=True, allowed_mentions=NONE)
+
+
+@app_commands.command(name="bet", description="Join a bet, or change your answer by betting again")
+@app_commands.describe(title="Which bet (the open bets of this server)",
+                       answer="Your answer. Betting again replaces it until the answers lock")
+@app_commands.autocomplete(title=open_bet_autocomplete)
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
+async def bet_command(interaction: discord.Interaction, title: str,
+                      answer: app_commands.Range[str, 1, bets.MAX_ANSWER]) -> None:
+    bot: HoyoBot = interaction.client  # type: ignore[assignment]
+    if interaction.guild_id is None:
+        await interaction.response.send_message("Use this in a server.", ephemeral=True)
+        return
+    now = dt.datetime.now(dt.timezone.utc)
+    try:
+        bet, previous = bot.bets.answer(interaction.guild_id, title, interaction.user.id, answer, now,
+                                        is_owner=bot.access.is_owner(interaction.user.id))
+    except bets.BetError as exc:
+        await interaction.response.send_message(str(exc), ephemeral=True, allowed_mentions=NONE)
+        return
+    new = bet.answers[str(interaction.user.id)]
+    if previous is None:
+        text = f"Saved your answer for **{bet.title}**: {new}"
+    elif previous == new:
+        text = f"Your answer for **{bet.title}** is still: {new}"
+    else:
+        text = f"Changed your answer for **{bet.title}** from \"{previous}\" to \"{new}\"."
+    text += (f"\nAnswers lock {bets.stamp(bet.closes)}. Until then you can change it with `/bet title:{bet.title}"
+             " answer:...` again.")
+    await interaction.response.send_message(text, ephemeral=True, allowed_mentions=NONE)
+
+
+@app_commands.command(name="bet-info", description="List this server's bets, or show one bet with everyone's answers")
+@app_commands.describe(title="A bet to show with its description and everyone's answers; leave empty to list all bets")
+@app_commands.autocomplete(title=any_bet_autocomplete)
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
+async def bet_info_command(interaction: discord.Interaction, title: str | None = None) -> None:
+    bot: HoyoBot = interaction.client  # type: ignore[assignment]
+    if interaction.guild_id is None:
+        await interaction.response.send_message("Use this in a server.", ephemeral=True)
+        return
+    now = dt.datetime.now(dt.timezone.utc)
+    if not bets.clean(title):
+        await _send_chunks(interaction, bets.info_list(bot.bets.all(interaction.guild_id), now))
+        return
+    bet = bot.bets.get(interaction.guild_id, title)
+    if bet is None:
+        await interaction.response.send_message(no_bet(title), ephemeral=True, allowed_mentions=NONE)
+        return
+    made_it = bot.access.is_owner(interaction.user.id) or interaction.user.id == bet.creator
+    await _send_chunks(interaction, bets.info_detail(bet, now, interaction.user.id, made_it))
+
+
+@app_commands.command(name="bet-close", description="Announce the winners of a bet and end it (owner only)")
+@app_commands.describe(title="Which bet", winners="Who won: @mention them, as many as you like (they must have joined)")
+@app_commands.autocomplete(title=any_bet_autocomplete)
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
+async def bet_close_command(interaction: discord.Interaction, title: str, winners: str) -> None:
+    bot: HoyoBot = interaction.client  # type: ignore[assignment]
+    if not bot.access.is_owner(interaction.user.id):
+        await interaction.response.send_message(BET_OWNER_ONLY, ephemeral=True)
+        return
+    bet = bot.bets.get(interaction.guild_id, title) if interaction.guild_id else None
+    if bet is None:
+        await interaction.response.send_message(no_bet(title), ephemeral=True, allowed_mentions=NONE)
+        return
+    named = bets.parse_mentions(winners)
+    if not named:
+        await interaction.response.send_message(
+            f"Mention the winners with @, e.g. `/bet-close title:{bet.title} winners:@name @name`", ephemeral=True,
+            allowed_mentions=NONE)
+        return
+    try:
+        chosen = bets.winner_ids(bet, named)
+    except bets.BetError as exc:
+        await interaction.response.send_message(str(exc), ephemeral=True, allowed_mentions=NONE)
+        return
+    was_open = not bet.locked
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    bot.bets.lock(interaction.guild_id, bet.title)  # no answer can come in while the result is posted
+    chunks = bets.closed_post(bet, chosen)
+    try:
+        channel = await _channel(bot, bet.channel)
+        pinged: set[int] = set()
+        for chunk in chunks:  # each winner is pinged once, where the winners line names them (the first message,
+            # unless there are so many that the line carries on); nobody else is pinged
+            ping = [u for u in chosen if u not in pinged and f"<@{u}>" in chunk]
+            pinged.update(ping)
+            await channel.send(chunk, allowed_mentions=discord.AllowedMentions(
+                users=[discord.Object(u) for u in ping], everyone=False, roles=False, replied_user=False)
+                if ping else NONE)
+    except (discord.NotFound, discord.Forbidden) as exc:
+        log.info("Couldn't post the closed bet in channel %s: %s", bet.channel, exc)
+        bot.bets.remove(interaction.guild_id, bet.title)
+        await interaction.followup.send(
+            f"Closed **{bet.title}**, but I can't post in <#{bet.channel}> any more, so nobody saw the result.",
+            ephemeral=True)
+        return
+    except discord.HTTPException as exc:
+        log.warning("Couldn't post the closed bet in channel %s: %s", bet.channel, exc)
+        await interaction.followup.send(
+            f"Discord didn't take the result post. **{bet.title}** is locked; try `/bet-close` again in a moment.",
+            ephemeral=True)
+        return
+    bot.bets.remove(interaction.guild_id, bet.title)
+    names = ", ".join(f"<@{u}>" for u in chosen)
+    text = f"Closed **{bet.title}** and announced {'the winner' if len(chosen) == 1 else 'the winners'}: {names}."
+    if len(text) > 1800:
+        text = f"Closed **{bet.title}** and announced the {len(chosen)} winners."
+    if was_open:
+        text += " Its answers were still open, so I locked them first."
+    await interaction.followup.send(text, ephemeral=True, allowed_mentions=NONE)
+
+
+@app_commands.command(name="bet-cancel", description="Call off a bet without a winner (owner only)")
+@app_commands.describe(title="Which bet")
+@app_commands.autocomplete(title=any_bet_autocomplete)
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
+async def bet_cancel_command(interaction: discord.Interaction, title: str) -> None:
+    bot: HoyoBot = interaction.client  # type: ignore[assignment]
+    if not bot.access.is_owner(interaction.user.id):
+        await interaction.response.send_message(BET_OWNER_ONLY, ephemeral=True)
+        return
+    bet = bot.bets.remove(interaction.guild_id, title) if interaction.guild_id else None
+    if bet is None:
+        await interaction.response.send_message(no_bet(title), ephemeral=True, allowed_mentions=NONE)
+        return
+    await interaction.response.send_message(f"Cancelled **{bet.title}**.", ephemeral=True, allowed_mentions=NONE)
+    try:
+        channel = await _channel(bot, bet.channel)
+        await channel.send(f"**Bet cancelled: {bet.title}**\nThe bet was called off without a winner.",
+                           allowed_mentions=NONE)
+    except discord.HTTPException as exc:
+        log.info("Couldn't post the cancelled bet in channel %s: %s", bet.channel, exc)
 
 
 def run() -> None:
