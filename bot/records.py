@@ -54,6 +54,8 @@ class Enemy:
     icon: str | None = None  # and its portrait there
     count: int = 1  # how many stand at the wave's start (0: it only comes in later)
     summon: bool = False  # summoned by the boss (only known for corroded ones, see hsr_enemies.stage_waves)
+    weak: list[str] = field(default_factory=list)  # ZZZ: the elements it's weak to ("Fire", ...; see zzz_enemies.elements)
+    resist: list[str] = field(default_factory=list)  # and those it resists
 
 
 @dataclass
@@ -611,6 +613,11 @@ def _boss_lookup(rec: Record, season, floor) -> None:
     rec.floor_no = floor_number(getattr(floor, "name", ""))
 
 
+def _elements(value) -> list[str]:
+    """A boss's weaknesses or resistances as the game data's file has them: a list of element names."""
+    return [str(v) for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+
+
 def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
     """Gives each node its enemies from the game data (see hsr_enemies and zzz_enemies), in place of HoYoLAB's
     (picture and name only). A team's key may name several ways to find it, split by "|" (Anomaly Arbitration: the
@@ -622,7 +629,7 @@ def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
                      float(e["change"]) if e.get("change") is not None else None,
                      str(e.get("prev_season") or ""), [float(v) for v in e.get("voracity") or () if isinstance(e.get("voracity"), list)],
                      int(e.get("corrosion") or 0), str(e.get("rank") or ""), e.get("icon") or None, int(e.get("count", 1) or 0),
-                     bool(e.get("summon")))
+                     bool(e.get("summon")), _elements(e.get("weak")), _elements(e.get("resist")))
 
     waves = found.get("_waves") if isinstance(found.get("_waves"), dict) else {}
     for team in record.teams:

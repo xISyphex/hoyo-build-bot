@@ -1,7 +1,8 @@
 import io
 import unittest
+from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 import records_fakes as F
 from bot import records as R
@@ -213,7 +214,8 @@ class ZzzEnemiesTest(unittest.TestCase):
         self.assertIs(found["battle:2"], found["62061052"])
         art = "https://static.nanoka.cc/assets/zzz/Monster_Sentinel.webp"
         self.assertEqual(found["62061051"], [{"id": 31531, "monster": 30048, "name": "Airspace Sentinel", "level": 70,
-                                              "hp": 50615124, "art": art, "icon": art, "rank": "boss"}])
+                                              "hp": 50615124, "art": art, "icon": art, "rank": "boss",
+                                              "weak": [], "resist": []}])
         self.assertEqual(found["62061052"][0]["name"], "Miasmic - Doppelganger - The Defector")
         self.assertEqual(found["_waves"].keys(), {"62061051", "62061052", "battle:1", "battle:2"})
         self.assertNotIn("_waves", season_bosses("sd", _shiyu(62061), waves=False))
@@ -295,6 +297,117 @@ class ZzzEnemiesTest(unittest.TestCase):
         self.assertNotIn("_waves", found)  # the boss alone in its room: its own screen, as before
         del season["boss_adjust"]  # no levels in the file: the room's HP alone
         self.assertEqual(season_bosses("da", season)["adversity"][0]["hp"], 38858030)
+
+    def test_weaknesses_and_resistances(self):
+        """Deadly Assault 690521 (18 Dec 2026) as Hakushin's 3.4 data has it: the monster's own "element" (1 weak, -1
+        resists), else the room's monster_weakness and monster_resistance (Adversity Mode's boss has all 0)."""
+        from bot.zzz_enemies import elements, season_bosses
+        ye = {"ice": 1, "fire": 0, "electric": -1, "ether": 0, "physical": 1, "wind": 1}
+        self.assertEqual(elements({"element": ye}), (["Physical", "Ice", "Wind"], ["Electric"]))
+        room = {"monster_weakness": {"201": "Fire", "203": "Electric"}, "monster_resistance": {}}
+        zero = {k: 0 for k in ye}
+        self.assertEqual(elements({"element": zero}, room), (["Fire", "Electric"], []))
+        self.assertEqual(elements({"element": zero}), ([], []))  # an add: never the room's
+        self.assertEqual(elements({}, {"monster_weakness": ["Ice"], "monster_resistance": {"1": "Ice", "2": "Ether"}}),
+                         (["Ice"], ["Ether"]))
+        season = _assault([self.KUSARIKKU, self.REVENANT, self.PHAETHON], self.GIRTABLULLU)
+        kelim = season["modes"][1]["zone"]["69050101"]["layer_room"]["r"]
+        kelim["monster_list"]["31711"]["element"] = {"ice": -1, "fire": 1, "electric": 0}
+        hard = season["modes"][0]["zone"]["69050201"]["layer_room"]["r"]
+        hard["monster_list"]["31662"]["element"] = zero
+        hard.update(room)
+        found = season_bosses("da", season)
+        self.assertEqual((found["1"][0]["weak"], found["1"][0]["resist"]), (["Fire"], ["Ice"]))
+        self.assertEqual((found["adversity"][0]["weak"], found["adversity"][0]["resist"]), (["Fire", "Electric"], []))
+        self.assertEqual((found["2"][0]["weak"], found["2"][0]["resist"]), ([], []))
+        rec = R.zzz_da(F.da())
+        R.set_enemies(rec, found)
+        self.assertEqual((rec.teams[0].enemies[0].weak, rec.teams[0].enemies[0].resist), (["Fire"], ["Ice"]))
+        self.assertEqual(rec.teams[3].enemies[0].weak, ["Fire", "Electric"])
+
+    def test_draws_weaknesses_beside_the_boss(self):
+        from bot.records_zzz import _foes_h
+        from bot.zzz_enemies import element_icon
+        pic = Image.new("RGBA", (484, 668), (200, 40, 40, 255))
+        icon = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        icon.paste((255, 255, 255, 255), (8, 8, 56, 56))
+        images = {"boss.png": pic, element_icon("Fire"): icon, element_icon("Ice"): icon}
+        rec = R.zzz_da(F.da())
+        for team in rec.teams:
+            team.enemies = [R.Enemy("Newborn Chain", "boss.png", 70, 357976973, weak=["Fire"], resist=["Ice"])]
+        plain = R.zzz_da(F.da())
+        for team in plain.teams:
+            team.enemies = [R.Enemy("Newborn Chain", "boss.png", 70, 357976973)]
+        self.assertEqual(_foes_h(rec), _foes_h(plain))  # one a side: no taller
+        a = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images))).convert("RGB")
+        b = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [plain], images))).convert("RGB")
+        self.assertEqual(a.size, b.size)
+        self.assertIsNotNone(ImageChops.difference(a, b).getbbox())  # the marks are drawn
+        rec.teams[1].enemies[0].weak = ["Physical", "Ice", "Wind"]  # three on a side (a symbol not loaded: its name)
+        self.assertEqual(_foes_h(rec), _foes_h(plain))  # three on a side, one arrow under them: no taller either
+        with mock.patch("bot.records_zzz._arrow", wraps=__import__("bot.records_zzz").records_zzz._arrow) as arrow:
+            img = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images)))
+        self.assertEqual(img.width, W)
+        ups = [c.args[-1] for c in arrow.call_args_list]  # one arrow a side, whatever the number of symbols over it
+        self.assertEqual((ups.count(True), ups.count(False)), (len(rec.teams), len(rec.teams)))
+
+    def test_weakness_stacks_always_centred(self):
+        """Each side's block (its symbols and the arrow under them) is centred on the picture's height whatever the
+        number of symbols, so the two sides line up, and on its side's column, the arrow under the symbols' middle."""
+        from bot.records_zzz import _arrow_h, _mark_stack
+        box = (12, 8, 452, 208)
+
+        def block(n, left):
+            size, spots, (ax, ay) = _mark_stack(n, box, left)
+            top, bottom = spots[0][1], ay + _arrow_h(size)
+            xs = [cx for cx, _ in spots]
+            return size, spots, (ax, ay), (top + bottom) / 2, (min(xs) + max(xs)) / 2
+        mid_y = (box[1] + box[3]) / 2
+        one, three = block(1, True), block(3, True)
+        self.assertAlmostEqual(one[3], three[3], delta=0.5)  # 1 and 3 symbols: the same vertical centre
+        self.assertAlmostEqual(one[3], mid_y, delta=0.5)  # the middle of the picture
+        self.assertAlmostEqual(block(2, False)[3], one[3], delta=0.5)  # the right side's lines up with the left's
+        for left in (True, False):
+            for n in (1, 2, 3, 5, 9):
+                size, spots, (ax, ay), _, mid_x = block(n, left)
+                self.assertAlmostEqual(ax, mid_x, delta=0.5)  # the arrow under the symbols' middle
+                self.assertGreater(ay, max(top for _, top in spots))  # and under them
+        self.assertAlmostEqual(block(1, True)[4], block(3, True)[4], delta=0.5)  # the same column on one side
+        self.assertAlmostEqual(block(1, True)[4] - box[0], box[2] - block(1, False)[4], delta=0.5)  # mirrored
+
+    def test_shiyu_draws_no_weaknesses(self):
+        """The marks are Deadly Assault's only: Shiyu Defense's card is the same with or without them."""
+        from bot.records_zzz import FOE_H, _foes_h
+        from bot.zzz_enemies import element_icon, season_bosses
+        pic = Image.new("RGBA", (484, 668), (200, 40, 40, 255))
+        room = dict(self.CONQUEROR_ROOM, monster_list=dict(self.CONQUEROR_ROOM["monster_list"]))
+        room["monster_list"]["31721"] = dict(room["monster_list"]["31721"], element={"fire": 1, "electric": 1, "ice": -1})
+        season = {"id": 62062, "zone": {"62062051": {"name": "Room 1", "stage_num": 5, "monster_level": 70, "goal_type": 2,
+                                                     "layer_room": {"62062051": room}}}}
+        found = season_bosses("sd", season)
+        rec = R.zzz_sd(F.sd())
+        rec.teams[0].key = "62062051"
+        R.set_enemies(rec, found)
+        self.assertEqual((rec.teams[0].enemies[0].weak, rec.teams[0].enemies[0].resist), (["Fire", "Electric"], ["Ice"]))
+        self.assertEqual(rec.teams[0].waves[0].enemies[1].weak, [])  # the adds keep their own (none here)
+        bare = R.zzz_sd(F.sd())
+        bare.teams[0].key = "62062051"
+        R.set_enemies(bare, season_bosses("sd", {"id": 62062, "zone": {"62062051": dict(
+            season["zone"]["62062051"], layer_room={"62062051": self.CONQUEROR_ROOM})}}))
+        self.assertEqual(_foes_h(rec), _foes_h(bare))  # no room made for them
+        images = {e.art: pic for e in rec.teams[0].waves[0].enemies}
+        icon = Image.new("RGBA", (64, 64), (255, 255, 255, 255))
+        images.update({element_icon(n): icon for n in ("Fire", "Electric", "Ice")})
+        with mock.patch("bot.records_zzz._mark") as mark:
+            a = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images)))
+            b = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [bare], images)))
+            self.assertEqual(a.width, W)
+            self.assertEqual(a.size, b.size)
+            for team in rec.teams:  # nor on a battle drawn with its boss alone (no rows)
+                team.waves = []
+            self.assertEqual(_foes_h(rec), FOE_H)
+            draw_records("zzz", "1300000001", [rec], images)
+        mark.assert_not_called()  # not drawn
 
     def test_seasons_found_and_ordered(self):
         from bot.zzz_enemies import earlier_seasons, find_season
