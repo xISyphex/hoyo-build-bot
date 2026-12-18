@@ -546,6 +546,9 @@ def _team(card: Image.Image, team: Team, images: dict, box, chips: bool, mode: s
         else:
             _foes(card, team.enemies, images, x0 + 14, x1 - 14, top, waves)
         top += waves + 12
+    if not team.attempted:  # where the team and its results would be
+        _untried(card, (x0 + 14, top, x1 - 14, max(top + TILE_H, y1 - 12)))
+        return
     members = team.members[:4]
     row = len(members) * TILE_W + max(0, len(members) - 1) * TILE_GAP
     x = round((x0 + x1 - row) / 2)
@@ -554,6 +557,46 @@ def _team(card: Image.Image, team: Team, images: dict, box, chips: bool, mode: s
         x += TILE_W + TILE_GAP
     if team.chips:
         _chips(card, team.chips, (x0 + x1) / 2, y1 - CHIPS_H / 2 - 6, mode)
+
+
+def _untried(card: Image.Image, box) -> None:
+    """A node not played yet: an unlit holo screen with a dashed rim, an empty waypoint and "NOT ATTEMPTED YET"
+    over "NO TEAM ON RECORD", all centred."""
+    x0, y0, x1, y1 = (round(v) for v in box)
+    _box(card, (x0, y0, x1, y1), (2, 14, 22, 170), 40, 12)
+    layer = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    w, hh = x1 - x0, y1 - y0
+    inset, dash, gap = 9, 10, 7  # a dashed rim inside the screen's, like a route not yet travelled
+    pts = h._cut((inset, inset, w - 1 - inset, hh - 1 - inset), 9)
+    for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
+        length = math.hypot(bx - ax, by - ay)
+        t = 0.0
+        while t < length:
+            e = min(t + dash, length)
+            d.line((ax + (bx - ax) * t / length, ay + (by - ay) * t / length,
+                    ax + (bx - ax) * e / length, ay + (by - ay) * e / length), fill=HOLO + (95,), width=1)
+            t += dash + gap
+    card.alpha_composite(layer, (x0, y0))
+    draw = ImageDraw.Draw(card)
+    big, small = h._raj("Bold", 24), h._raj("SemiBold", 13)
+    text, sub = "NOT ATTEMPTED YET", "NO TEAM ON RECORD"
+    tw = sum(draw.textlength(ch, font=big) + 3 for ch in text) - 3
+    sw = sum(draw.textlength(ch, font=small) + 2.4 for ch in sub) - 2.4
+    r = 10  # the empty waypoint before the words
+    room = w - 40
+    if tw + 2 * r + 14 > room:  # a narrow screen: the words alone
+        r = 0
+    total = tw + (2 * r + 14 if r else 0)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2 - 8
+    tx = cx - total / 2
+    if r:
+        wx = tx + r
+        draw.polygon([(wx, cy - r), (wx + r, cy), (wx, cy + r), (wx - r, cy)], outline=HOLO, width=2)
+        draw.line((wx - r + 3, cy + r - 3, wx + r - 3, cy - r + 3), fill=DIM, width=2)
+        tx += 2 * r + 14
+    h._spaced(draw, (tx, cy), text, big, TEXT, 3)
+    h._spaced(draw, (cx - sw / 2, cy + 26), sub, small, DIM, 2.4)
 
 
 def _side(card: Image.Image, record: Record, label: str, value: str, box, images: dict) -> None:

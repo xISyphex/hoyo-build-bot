@@ -916,6 +916,15 @@ async def send_records(interaction: discord.Interaction, game: str, picked: list
         raise found
     builds = list(builds) if isinstance(builds, list) else []
     profile = None if isinstance(profile, BaseException) else profile
+    lookup = {"zzz": bot.zzz_enemies, "hsr": bot.hsr_enemies}.get(game)
+    unseasoned = [r for r in found if lookup and any(not t.attempted for t in r.teams)
+                  and (not (r.season_id or r.starts) or "–" not in r.season)]
+    if unseasoned:  # a mode not played that HoYoLAB sent without its season (or its dates): the one running now
+        now = records.server_now(game, uid)
+        seasons = await asyncio.gather(*(lookup.current_season(bot.session, r.mode, now) for r in unseasoned))
+        for r, season in zip(unseasoned, seasons):
+            if season:
+                records.set_season(r, season)
     if game == "zzz":  # the agents' builds, and each battle's boss with its level and HP, at the same time
         ids = list(dict.fromkeys(m.id for r in found for t in r.teams for m in t.members))
         looked = [r for r in found if r.teams and (r.season_id or r.starts)]
@@ -930,6 +939,8 @@ async def send_records(interaction: discord.Interaction, game: str, picked: list
                                          for r in looked))
         for r, e in zip(looked, enemies):
             records.set_enemies(r, e)
+    for r in found:  # the nodes not attempted yet: kept where the game data knows their enemies
+        records.settle(r)
     read = time.perf_counter()
     if profile:
         builds += profile.characters

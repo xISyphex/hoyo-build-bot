@@ -17,7 +17,7 @@ from . import card as base
 from . import card_zzz as z
 from . import record_icons
 from . import records_card as rc
-from .records import Enemy, Member, Record, Team
+from .records import DASH, Enemy, Member, Record, Team
 
 W = rc.W  # as wide as the other games' records
 BADGES = Path(__file__).parent / "record_badges"  # each mode's emblem, from the game (zzz-<mode>.png)
@@ -148,7 +148,7 @@ VALUE_COLOR = {"score": z.AMBER, "top": z.TEAL, "time": z.TEAL, "stars": z.AMBER
 def _readout_w(draw: ImageDraw.ImageDraw, label: str, value: str) -> int:
     if label.lower() == "rating":
         return 80
-    shown = _label_w(draw, label.upper(), 13) if label.lower() not in UNLABELLED else 0
+    shown = _label_w(draw, label.upper(), 13) if label.lower() not in UNLABELLED or value == DASH else 0
     return round(max(draw.textlength(value, font=READ), shown) + 44)
 
 
@@ -170,7 +170,7 @@ def _readout(card: Image.Image, box, label: str, value: str, big: bool = False, 
     draw = ImageDraw.Draw(card)
     cx = (sx0 + sx1) / 2
     key = label.lower()
-    if key in UNLABELLED or big:  # the readouts beside a stage show just their value
+    if (key in UNLABELLED and value != DASH) or big:  # the readouts beside a stage show just their value (a dash: labelled)
         mid = (sy0 + sy1) / 2
     else:
         _silk(draw, (cx, sy0 + 19), label.upper(), centre=True, size=13)
@@ -655,6 +655,9 @@ def _team(card: Image.Image, team: Team, images: dict, box, mode: str, stars_sty
         else:
             _foe(card, foe, images.get(foe.art or "") if foe else None, (sx0 + 6, top, sx1 - 6, top + foes))
         top += foes + 10
+    if not team.attempted:  # where the agents and their results would be
+        _untried(card, (sx0 + 6, top, sx1 - 6, max(top + MON_H, sy1 - 6)))
+        return
     members = team.members[:4]
     row = len(members) * MON_W + max(0, len(members) - 1) * MON_GAP + (MON_GAP + BANGBOO if team.bangboo else 0)
     x = round((sx0 + sx1 - row) / 2)
@@ -666,6 +669,31 @@ def _team(card: Image.Image, team: Team, images: dict, box, mode: str, stars_sty
         _monitor(card, b, images.get(b.icon_url or ""), x, top + MON_H - BANGBOO, BANGBOO, BANGBOO, button=False)
     if team.chips:
         _chips(card, team.chips, (sx0 + sx1) / 2, sy1 - CHIPS_H / 2 - 2, mode, stars_style)
+
+
+def _untried(card: Image.Image, box) -> None:
+    """A battle not played yet: a dark screen between two strips of caution tape, "NOT ATTEMPTED YET" lit amber
+    over a printed "NO RUN ON RECORD"."""
+    from .patch_zzz import _stripes
+    sx0, sy0, sx1, sy1 = z._bezel(card, box, 10, 5)
+    w, hh = sx1 - sx0, sy1 - sy0
+    tape = 12
+    screen = Image.new("RGBA", (w, hh), (0, 0, 0, 0))
+    strip = _stripes(w, tape)
+    strip.putalpha(170)
+    screen.alpha_composite(strip, (0, 4))
+    screen.alpha_composite(strip, (0, hh - 4 - tape))
+    mask = Image.new("L", (w, hh), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, hh - 1), 6, fill=255)
+    screen.putalpha(ImageChops.multiply(screen.getchannel("A"), mask))
+    card.alpha_composite(screen, (sx0, sy0))
+    draw = ImageDraw.Draw(card)
+    cx, cy = (sx0 + sx1) / 2, (sy0 + sy1) / 2
+    size = 34
+    while size > 20 and draw.textlength("NOT ATTEMPTED YET", font=_font(size, 800)) > w - 36:
+        size -= 1
+    draw.text((cx, cy - 8), "NOT ATTEMPTED YET", font=_font(size, 800), fill=z.AMBER, anchor="mm")
+    _silk(draw, (cx, cy + 26 + SILK_DY), "NO RUN ON RECORD", centre=True)
 
 
 def _stage_line(card: Image.Image, text: str, y: float, x0: float, x1: float, color) -> None:

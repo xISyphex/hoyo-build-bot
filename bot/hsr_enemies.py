@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from .effective import HAKUSHIN
+from .zzz_enemies import running, season_info
 
 log = logging.getLogger(__name__)
 
@@ -531,6 +532,27 @@ class HsrEnemies:
             self.seasons_path.write_text(json.dumps({"version": CACHE_VERSION, "seasons": self.seasons}), encoding="utf-8")
         except OSError:
             log.exception("Could not save %s", self.seasons_path)
+
+    async def current_season(self, session, mode: str, now) -> dict | None:
+        """The season running at now (the server's clock, naive), from the season list (the live data's, then the
+        latest's), for a record HoYoLAB sent without one (see records.set_season); None when it isn't known
+        (Anomaly Arbitration's list has no dates)."""
+        if mode not in INDEXES or mode == "aa":
+            return None
+        try:
+            async with session.get(f"{HAKUSHIN}/manifest.json") as resp:
+                manifest = await resp.json(content_type=None) if resp.status == 200 else {}
+            hsr = (manifest or {}).get("hsr") or {}
+            for version in dict.fromkeys(filter(None, (hsr.get("live"), hsr.get("latest")))):
+                async with session.get(f"{HAKUSHIN}/hsr/{version}/{INDEXES[mode]}") as resp:
+                    index = await resp.json(content_type=None) if resp.status == 200 else {}
+                if found := running(index, now):
+                    info = season_info(*found)
+                    info["name"] = re.sub(r"\s*\(\s*\d+(\.\d+)?\s*\)\s*$", "", info["name"])
+                    return info
+        except Exception as exc:
+            log.info("No %s season list: %s", mode, exc)
+        return None
 
     async def enemies(self, session, mode: str, season, floor="", floor_no: int = 0) -> dict[str, list[dict]]:
         """Node -> its enemies for this floor (empty when Hakushin doesn't know it), and under "_waves" node -> its
