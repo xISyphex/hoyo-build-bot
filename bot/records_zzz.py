@@ -2,8 +2,8 @@
 panel cut into it, the totals on small readout screens, each battle a cartridge with its boss on a dark screen at the
 top (its whole picture, faded, with its name, level and HP on a band over its foot; Shiyu Defense's lists every kind
 of enemy in the battle there instead, a row each over the faded boss), its agents on little CRT monitors under that and
-its results under those. Beside the boss: the elements it's weak to (left, each over a green arrow up) and those it
-resists (right, each over a red arrow down)."""
+its results under those. Deadly Assault's: beside the boss the elements it's weak to (left, each over a green arrow
+up) and those it resists (right, each over a red arrow down)."""
 
 from __future__ import annotations
 
@@ -55,8 +55,6 @@ MARK = 58  # an element's symbol beside the boss (Deadly Assault), as large as f
 MARK_MIN = 34  # and at least this, else in two columns
 MARK_GAP = 8  # between two of them
 MARKS_TALL = 40  # the boss's screen this much taller when a boss has three or more on one side, to keep them large
-MARK_ROW = 44  # Shiyu Defense's: a row of them over the enemy rows, left and right of the boss
-MARKS_ART = 92  # and the boss's picture shows this much above the rows to hold them (in place of ROWS_ART)
 STAGE_H = 48  # the line over a stage of its own (Adversity Mode)
 SIDE_W = 190  # a stage's own numbers, as readouts beside its cartridge
 SIDE_H = 220  # and at most this tall, centred on it
@@ -375,9 +373,9 @@ def _team_h(foes: int = 0) -> int:
     return TEAM_H + (foes + 10 if foes else 0)
 
 
-def _has_marks(foe: Enemy) -> bool:
-    """Whether the game data says what the boss is weak to or resists."""
-    return bool(foe.weak or foe.resist)
+def _has_marks(foe: Enemy | None, mode: str = "da") -> bool:
+    """Whether to draw what the boss is weak to or resists: Deadly Assault's only, when the game data says."""
+    return mode == "da" and foe is not None and bool(foe.weak or foe.resist)
 
 
 def _has_change(foe: Enemy) -> bool:
@@ -402,9 +400,9 @@ def _foes_h(record: Record) -> int:
     if not foes:
         return 0
     rows = max(map(_rows_h, record.teams), default=0)
-    if rows:  # as tall as the most rows need, the boss showing above and through them (and its elements)
-        return 2 * ROWS_PAD + rows + (MARKS_ART if any(map(_has_marks, foes)) else ROWS_ART)
-    tall = any(max(len(e.weak), len(e.resist)) >= 3 for e in foes)
+    if rows:  # as tall as the most rows need, the boss showing above and through them
+        return 2 * ROWS_PAD + rows + ROWS_ART
+    tall = any(_has_marks(e, record.mode) and max(len(e.weak), len(e.resist)) >= 3 for e in foes)
     return FOE_H + (CHANGE_H if any(map(_has_change, foes)) else 0) + (MARKS_TALL if tall else 0)
 
 
@@ -533,24 +531,15 @@ def _marks(card: Image.Image, foe: Enemy, images: dict, box) -> None:
             _mark(card, images.get(element_icon(name)), name, cx, top + row * step, size, up)
 
 
-def _mark_rows(card: Image.Image, foe: Enemy, images: dict, x0: float, x1: float, top: float) -> None:
-    """Shiyu Defense's: what the boss is weak to in a row from the left, what it resists in a row from the right, each
-    a symbol over its arrow (see _mark), MARK_ROW wide."""
-    step = MARK_ROW + MARK_GAP
-    for i, name in enumerate(foe.weak):
-        _mark(card, images.get(element_icon(name)), name, x0 + MARK_ROW / 2 + i * step, top, MARK_ROW, True)
-    for i, name in enumerate(foe.resist):
-        _mark(card, images.get(element_icon(name)), name, x1 - MARK_ROW / 2 - i * step, top, MARK_ROW, False)
-
-
 def _hp(foe: Enemy) -> str:
     return f"{foe.hp:,}" + (f" ×{foe.bars}" if foe.bars > 1 else "")
 
 
-def _foe(card: Image.Image, foe: Enemy | None, pic: Image.Image | None, box, images: dict | None = None) -> None:
+def _foe(card: Image.Image, foe: Enemy | None, pic: Image.Image | None, box, images: dict | None = None,
+         mode: str = "da") -> None:
     """The battle's boss on a dark screen: its whole picture, faded, and on a dark band over its foot its name, its
     level and HP, then (only when it has one) how much more or less HP it has than when it last came in this mode;
-    beside the picture what it's weak to and resists (see _marks; images: the elements' symbols)."""
+    on Deadly Assault's, beside the picture what it's weak to and resists (see _marks; images: the elements' symbols)."""
     sx0, sy0, sx1, sy1 = z._bezel(card, box, 10, 5)
     w, hh = sx1 - sx0, sy1 - sy0
     mask = Image.new("L", (w, hh), 0)
@@ -573,7 +562,7 @@ def _foe(card: Image.Image, foe: Enemy | None, pic: Image.Image | None, box, ima
         screen.alpha_composite(shade, (0, hh - band - rise))
     screen.putalpha(ImageChops.multiply(screen.getchannel("A"), mask))
     card.alpha_composite(screen, (sx0, sy0))
-    if _has_marks(foe):
+    if _has_marks(foe, mode):
         _marks(card, foe, images or {}, (sx0 + 12, sy0 + 10, sx1 - 12, sy1 - band - 4))
     draw = ImageDraw.Draw(card)
     mid = (sx0 + sx1) / 2
@@ -720,10 +709,8 @@ def _enemy_rows(card: Image.Image, team: Team, images: dict, box) -> None:
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, hh - 1), 6, fill=255)
     screen.putalpha(ImageChops.multiply(screen.getchannel("A"), mask))
     card.alpha_composite(screen, (sx0, sy0))
-    x0, x1 = sx0 + 10, sx1 - 10
-    if team.enemies and _has_marks(team.enemies[0]):  # the boss's elements, over the rows either side of its picture
-        _mark_rows(card, team.enemies[0], images, x0 + 2, x1 - 2, sy0 + 12)
     draw = ImageDraw.Draw(card)
+    x0, x1 = sx0 + 10, sx1 - 10
     y = sy0 + top
     count = max((wv.waves for wv in team.waves), default=0)
     head = "ENEMIES" + (f" · {count} WAVE{'S' if count != 1 else ''}" if count else "")
@@ -755,7 +742,8 @@ def _team(card: Image.Image, team: Team, images: dict, box, mode: str, stars_sty
         if _listed(team):  # Shiyu Defense: every enemy in a row, the boss behind them
             _enemy_rows(card, team, images, (sx0 + 6, top, sx1 - 6, top + foes))
         else:
-            _foe(card, foe, images.get(foe.art or "") if foe else None, (sx0 + 6, top, sx1 - 6, top + foes), images)
+            _foe(card, foe, images.get(foe.art or "") if foe else None, (sx0 + 6, top, sx1 - 6, top + foes), images,
+                 mode)
         top += foes + 10
     if not team.attempted:  # where the agents and their results would be
         _untried(card, (sx0 + 6, top, sx1 - 6, max(top + MON_H, sy1 - 6)))

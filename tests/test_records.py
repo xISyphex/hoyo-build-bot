@@ -1,5 +1,6 @@
 import io
 import unittest
+from unittest import mock
 
 from PIL import Image, ImageChops
 
@@ -347,9 +348,10 @@ class ZzzEnemiesTest(unittest.TestCase):
         img = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images)))
         self.assertEqual(img.width, W)
 
-    def test_draws_shiyu_weaknesses_over_the_rows(self):
-        from bot.records_zzz import _foes_h
-        from bot.zzz_enemies import season_bosses
+    def test_shiyu_draws_no_weaknesses(self):
+        """The marks are Deadly Assault's only: Shiyu Defense's card is the same with or without them."""
+        from bot.records_zzz import FOE_H, _foes_h
+        from bot.zzz_enemies import element_icon, season_bosses
         pic = Image.new("RGBA", (484, 668), (200, 40, 40, 255))
         room = dict(self.CONQUEROR_ROOM, monster_list=dict(self.CONQUEROR_ROOM["monster_list"]))
         room["monster_list"]["31721"] = dict(room["monster_list"]["31721"], element={"fire": 1, "electric": 1, "ice": -1})
@@ -365,10 +367,20 @@ class ZzzEnemiesTest(unittest.TestCase):
         bare.teams[0].key = "62062051"
         R.set_enemies(bare, season_bosses("sd", {"id": 62062, "zone": {"62062051": dict(
             season["zone"]["62062051"], layer_room={"62062051": self.CONQUEROR_ROOM})}}))
-        self.assertGreater(_foes_h(rec), _foes_h(bare))  # room above the rows for the marks
+        self.assertEqual(_foes_h(rec), _foes_h(bare))  # no room made for them
         images = {e.art: pic for e in rec.teams[0].waves[0].enemies}
-        img = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images)))
-        self.assertEqual(img.width, W)
+        icon = Image.new("RGBA", (64, 64), (255, 255, 255, 255))
+        images.update({element_icon(n): icon for n in ("Fire", "Electric", "Ice")})
+        with mock.patch("bot.records_zzz._mark") as mark:
+            a = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images)))
+            b = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [bare], images)))
+            self.assertEqual(a.width, W)
+            self.assertEqual(a.size, b.size)
+            for team in rec.teams:  # nor on a battle drawn with its boss alone (no rows)
+                team.waves = []
+            self.assertEqual(_foes_h(rec), FOE_H)
+            draw_records("zzz", "1300000001", [rec], images)
+        mark.assert_not_called()  # not drawn
 
     def test_seasons_found_and_ordered(self):
         from bot.zzz_enemies import earlier_seasons, find_season

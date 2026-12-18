@@ -1257,9 +1257,10 @@ class CardMaker:
         waved = [e for r in records for t in r.teams for w in getattr(t, "waves", ()) for e in w.enemies]
         # the wave rows' small portraits (ZZZ's are the card pictures: a boss's comes once, with the art)
         urls += list({e.icon for e in waved if e.icon} - set(urls) - set(art))
-        # ZZZ: the symbols of the elements a boss is weak to or resists, beside its picture
+        # ZZZ Deadly Assault: the symbols of the elements a boss is weak to or resists, beside its picture
         from .zzz_enemies import element_icon
-        urls += list({element_icon(n) for r in records for t in r.teams for e in t.enemies
+        urls += list({element_icon(n) for r in records if game == "zzz" and r.mode == "da" for t in r.teams
+                      for e in t.enemies
                       for n in getattr(e, "weak", []) + getattr(e, "resist", [])} - set(urls))
         if any(e.voracity for r in records for t in r.teams for e in t.enemies + waved):  # Voracity's Elation line
             from .hsr_enemies import ELATION_ICON
