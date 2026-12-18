@@ -351,6 +351,30 @@ class ZzzEnemiesTest(unittest.TestCase):
         ups = [c.args[-1] for c in arrow.call_args_list]  # one arrow a side, whatever the number of symbols over it
         self.assertEqual((ups.count(True), ups.count(False)), (len(rec.teams), len(rec.teams)))
 
+    def test_weakness_stacks_always_centred(self):
+        """Each side's block (its symbols and the arrow under them) is centred on the picture's height whatever the
+        number of symbols, so the two sides line up, and on its side's column, the arrow under the symbols' middle."""
+        from bot.records_zzz import _arrow_h, _mark_stack
+        box = (12, 8, 452, 208)
+
+        def block(n, left):
+            size, spots, (ax, ay) = _mark_stack(n, box, left)
+            top, bottom = spots[0][1], ay + _arrow_h(size)
+            xs = [cx for cx, _ in spots]
+            return size, spots, (ax, ay), (top + bottom) / 2, (min(xs) + max(xs)) / 2
+        mid_y = (box[1] + box[3]) / 2
+        one, three = block(1, True), block(3, True)
+        self.assertAlmostEqual(one[3], three[3], delta=0.5)  # 1 and 3 symbols: the same vertical centre
+        self.assertAlmostEqual(one[3], mid_y, delta=0.5)  # the middle of the picture
+        self.assertAlmostEqual(block(2, False)[3], one[3], delta=0.5)  # the right side's lines up with the left's
+        for left in (True, False):
+            for n in (1, 2, 3, 5, 9):
+                size, spots, (ax, ay), _, mid_x = block(n, left)
+                self.assertAlmostEqual(ax, mid_x, delta=0.5)  # the arrow under the symbols' middle
+                self.assertGreater(ay, max(top for _, top in spots))  # and under them
+        self.assertAlmostEqual(block(1, True)[4], block(3, True)[4], delta=0.5)  # the same column on one side
+        self.assertAlmostEqual(block(1, True)[4] - box[0], box[2] - block(1, False)[4], delta=0.5)  # mirrored
+
     def test_shiyu_draws_no_weaknesses(self):
         """The marks are Deadly Assault's only: Shiyu Defense's card is the same with or without them."""
         from bot.records_zzz import FOE_H, _foes_h

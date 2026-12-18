@@ -508,37 +508,50 @@ def _arrow(card: Image.Image, cx: float, top: float, size: int, up: bool) -> Non
     card.alpha_composite(layer.resize((aw, ah), Image.LANCZOS), (round(cx - aw / 2), round(top)))
 
 
-def _marks(card: Image.Image, foe: Enemy, images: dict, box) -> None:
-    """Beside the boss's picture on its screen (box: the part over the band its text sits on): what it's weak to down
-    the left edge, what it resists down the right, each side's symbols stacked (see _mark) over one arrow (see
-    _arrow), as large as they fit, centred on the picture's height; in two columns when too many for one."""
+def _mark_stack(n: int, box, left: bool):
+    """Where a stack of n element symbols and its arrow go in box (the boss's picture over its band), on its left
+    edge or its right: (symbol size, [(centre x, top) of each symbol shown], (centre x, top) of the arrow). The
+    symbols and the arrow make one block, as large as fits, centred on box's height whatever n is (so the two sides
+    line up) and on its side's column (MARK wide, or the block's width when wider); in two columns when too many for
+    one, and when even that is too tall, as many as fit at the smallest size."""
     x0, y0, x1, y1 = box
 
     def tall(rows, s):  # a stack of rows symbols s wide with its arrow
         return rows * s + (rows - 1) * MARK_GAP + 4 + _arrow_h(s)
+    size = 0
+    for cols in (1, 2):
+        rows = -(-n // cols)
+        size = next((s for s in range(MARK, MARK_MIN - 1, -1) if tall(rows, s) <= y1 - y0), 0)
+        if size:
+            break
+    if not size:
+        size, cols = MARK_MIN, 2
+        rows = max(1, (y1 - y0 - 4 - _arrow_h(MARK_MIN) + MARK_GAP) // (MARK_MIN + MARK_GAP))
+        n = min(n, rows * cols)
+        rows = -(-n // cols)
+    cols = -(-n // rows)
+    wide = cols * size + (cols - 1) * MARK_GAP
+    column = max(MARK, wide)
+    mid = x0 + column / 2 if left else x1 - column / 2  # the block's centre line
+    top = (y0 + y1) / 2 - tall(rows, size) / 2
+    spots = []
+    for i in range(n):
+        col, row = divmod(i, rows)
+        spots.append((mid - wide / 2 + size / 2 + col * (size + MARK_GAP), top + row * (size + MARK_GAP)))
+    return size, spots, (mid, top + rows * size + (rows - 1) * MARK_GAP + 4)
+
+
+def _marks(card: Image.Image, foe: Enemy, images: dict, box) -> None:
+    """Beside the boss's picture on its screen (box: the part over the band its text sits on): what it's weak to down
+    the left edge, what it resists down the right, each side's symbols stacked (see _mark) over one arrow (see
+    _arrow), placed by _mark_stack: centred on the picture's height and on their side's column."""
     for names, up, left in ((foe.weak, True, True), (foe.resist, False, False)):
         if not names:
             continue
-        n = len(names)
-        for cols in (1, 2):
-            rows = -(-n // cols)
-            size = next((s for s in range(MARK, MARK_MIN - 1, -1) if tall(rows, s) <= y1 - y0), 0)
-            if size:
-                break
-        if not size:  # the screen is too short even for that: as many as fit, at the smallest size
-            size, cols = MARK_MIN, 2
-            rows = max(1, (y1 - y0 - 4 - _arrow_h(MARK_MIN) + MARK_GAP) // (MARK_MIN + MARK_GAP))
-            names = names[:rows * cols]
-            rows = -(-len(names) // cols)
-        cols = -(-len(names) // rows)
-        top = (y0 + y1) / 2 - tall(rows, size) / 2
-        for i, name in enumerate(names):
-            col, row = divmod(i, rows)
-            off = size / 2 + col * (size + MARK_GAP)
-            cx = x0 + off if left else x1 - off
-            _mark(card, images.get(element_icon(name)), name, cx, top + row * (size + MARK_GAP), size)
-        off = (cols * size + (cols - 1) * MARK_GAP) / 2  # under the middle of the stack
-        _arrow(card, x0 + off if left else x1 - off, top + rows * size + (rows - 1) * MARK_GAP + 4, size, up)
+        size, spots, (ax, ay) = _mark_stack(len(names), box, left)
+        for name, (cx, top) in zip(names, spots):
+            _mark(card, images.get(element_icon(name)), name, cx, top, size)
+        _arrow(card, ax, ay, size, up)
 
 
 def _hp(foe: Enemy) -> str:
@@ -573,7 +586,7 @@ def _foe(card: Image.Image, foe: Enemy | None, pic: Image.Image | None, box, ima
     screen.putalpha(ImageChops.multiply(screen.getchannel("A"), mask))
     card.alpha_composite(screen, (sx0, sy0))
     if _has_marks(foe, mode):
-        _marks(card, foe, images or {}, (sx0 + 12, sy0 + 10, sx1 - 12, sy1 - band - 4))
+        _marks(card, foe, images or {}, (sx0 + 12, sy0 + 8, sx1 - 12, sy1 - band - 8))
     draw = ImageDraw.Draw(card)
     mid = (sx0 + sx1) / 2
     y = sy1 - band + 27
