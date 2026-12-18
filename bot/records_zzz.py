@@ -2,8 +2,8 @@
 panel cut into it, the totals on small readout screens, each battle a cartridge with its boss on a dark screen at the
 top (its whole picture, faded, with its name, level and HP on a band over its foot; Shiyu Defense's lists every kind
 of enemy in the battle there instead, a row each over the faded boss), its agents on little CRT monitors under that and
-its results under those. Deadly Assault's: beside the boss the elements it's weak to (left, each over a green arrow
-up) and those it resists (right, each over a red arrow down)."""
+its results under those. Deadly Assault's: beside the boss the elements it's weak to (left, stacked over one green
+arrow up) and those it resists (right, stacked over one red arrow down)."""
 
 from __future__ import annotations
 
@@ -54,7 +54,6 @@ RANK_COLOR = {"boss": (255, 120, 96), "elite": (200, 150, 255)}  # the tag and t
 MARK = 58  # an element's symbol beside the boss (Deadly Assault), as large as fits up to this
 MARK_MIN = 34  # and at least this, else in two columns
 MARK_GAP = 8  # between two of them
-MARKS_TALL = 40  # the boss's screen this much taller when a boss has three or more on one side, to keep them large
 STAGE_H = 48  # the line over a stage of its own (Adversity Mode)
 SIDE_W = 190  # a stage's own numbers, as readouts beside its cartridge
 SIDE_H = 220  # and at most this tall, centred on it
@@ -402,8 +401,7 @@ def _foes_h(record: Record) -> int:
     rows = max(map(_rows_h, record.teams), default=0)
     if rows:  # as tall as the most rows need, the boss showing above and through them
         return 2 * ROWS_PAD + rows + ROWS_ART
-    tall = any(_has_marks(e, record.mode) and max(len(e.weak), len(e.resist)) >= 3 for e in foes)
-    return FOE_H + (CHANGE_H if any(map(_has_change, foes)) else 0) + (MARKS_TALL if tall else 0)
+    return FOE_H + (CHANGE_H if any(map(_has_change, foes)) else 0)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -459,22 +457,23 @@ def _foe_art(pic: Image.Image, w: int, hh: int) -> Image.Image:
 
 
 def _arrow_h(size: int) -> int:
-    """The arrow's height under an element's symbol size wide."""
+    """The arrow's height under a stack of element symbols size wide."""
     return round(size * 0.42)
 
 
-def _mark(card: Image.Image, icon: Image.Image | None, name: str, cx: float, top: float, size: int, up: bool) -> None:
-    """An element's symbol (size wide) with an arrow under it: green pointing up for a weakness, red pointing down for
-    a resistance; a soft dark glow behind both so they read on the boss's picture. Without its symbol, the
-    element's name's first letters in its colour."""
-    from .embeds import ELEMENT_COLORS
-    k = z.SS
-    ah = _arrow_h(size)
-    h = size + 4 + ah
+def _glow(card: Image.Image, x: float, y: float, w: int, h: int, r: int) -> None:
+    """A soft dark glow behind w x h at (x, y), so what's drawn on it reads on the boss's picture."""
     pad = 14
-    glow = Image.new("RGBA", (size + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).rounded_rectangle((pad, pad, pad + size, pad + h), size // 3, fill=(4, 4, 8, 170))
-    card.alpha_composite(glow.filter(ImageFilter.GaussianBlur(7)), (round(cx - size / 2 - pad), round(top - pad)))
+    glow = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle((pad, pad, pad + w, pad + h), r, fill=(4, 4, 8, 170))
+    card.alpha_composite(glow.filter(ImageFilter.GaussianBlur(7)), (round(x - pad), round(y - pad)))
+
+
+def _mark(card: Image.Image, icon: Image.Image | None, name: str, cx: float, top: float, size: int) -> None:
+    """An element's symbol (size wide) on a soft dark glow. Without its symbol, the element's name's first letters
+    in its colour."""
+    from .embeds import ELEMENT_COLORS
+    _glow(card, cx - size / 2, top, size, size, size // 3)
     if icon is not None:
         pic = icon.convert("RGBA")
         if bbox := pic.getchannel("A").getbbox():
@@ -487,8 +486,14 @@ def _mark(card: Image.Image, icon: Image.Image | None, name: str, cx: float, top
         colour = tuple((colour >> shift) & 255 for shift in (16, 8, 0)) if colour else base.TEXT
         ImageDraw.Draw(card).text((cx, top + size / 2), name[:3].upper(), font=_font(max(12, size // 3), 800),
                                   fill=colour, anchor="mm")
-    # the arrow: a head and a stem, drawn large and scaled down for smooth edges
-    aw = round(size * 0.66)
+
+
+def _arrow(card: Image.Image, cx: float, top: float, size: int, up: bool) -> None:
+    """The arrow under a stack of symbols size wide: green pointing up for weaknesses, red pointing down for
+    resistances, on a soft dark glow; a head and a stem, drawn large and scaled down for smooth edges."""
+    k = z.SS
+    ah, aw = _arrow_h(size), round(size * 0.66)
+    _glow(card, cx - aw / 2, top, aw, ah, aw // 3)
     layer = Image.new("RGBA", (aw * k, ah * k), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     head, stem = ah * k * 0.6, aw * k * 0.42
@@ -499,36 +504,40 @@ def _mark(card: Image.Image, icon: Image.Image | None, name: str, cx: float, top
     else:
         d.polygon([(mid, ah * k), (aw * k, ah * k - head), (0, ah * k - head)], fill=DOWN + (255,))
         d.rectangle((mid - stem / 2, 0, mid + stem / 2, ah * k - head + k), fill=DOWN + (255,))
-    card.alpha_composite(layer.resize((aw, ah), Image.LANCZOS), (round(cx - aw / 2), round(top + size + 4)))
+    card.alpha_composite(layer.resize((aw, ah), Image.LANCZOS), (round(cx - aw / 2), round(top)))
 
 
 def _marks(card: Image.Image, foe: Enemy, images: dict, box) -> None:
     """Beside the boss's picture on its screen (box: the part over the band its text sits on): what it's weak to down
-    the left edge, what it resists down the right, each a symbol over its arrow (see _mark), as large as they fit,
-    centred on the picture's height; in two columns when too many for one."""
+    the left edge, what it resists down the right, each side's symbols stacked (see _mark) over one arrow (see
+    _arrow), as large as they fit, centred on the picture's height; in two columns when too many for one."""
     x0, y0, x1, y1 = box
+
+    def tall(rows, s):  # a stack of rows symbols s wide with its arrow
+        return rows * s + (rows - 1) * MARK_GAP + 4 + _arrow_h(s)
     for names, up, left in ((foe.weak, True, True), (foe.resist, False, False)):
         if not names:
             continue
         n = len(names)
         for cols in (1, 2):
             rows = -(-n // cols)
-            size = next((s for s in range(MARK, MARK_MIN - 1, -1)
-                         if rows * (s + 4 + _arrow_h(s)) + (rows - 1) * MARK_GAP <= y1 - y0), 0)
+            size = next((s for s in range(MARK, MARK_MIN - 1, -1) if tall(rows, s) <= y1 - y0), 0)
             if size:
                 break
         if not size:  # the screen is too short even for that: as many as fit, at the smallest size
             size, cols = MARK_MIN, 2
-            rows = max(1, (y1 - y0 + MARK_GAP) // (MARK_MIN + 4 + _arrow_h(MARK_MIN) + MARK_GAP))
+            rows = max(1, (y1 - y0 - 4 - _arrow_h(MARK_MIN) + MARK_GAP) // (MARK_MIN + MARK_GAP))
             names = names[:rows * cols]
             rows = -(-len(names) // cols)
-        step = size + 4 + _arrow_h(size) + MARK_GAP
-        top = (y0 + y1) / 2 - (rows * step - MARK_GAP) / 2
+        cols = -(-len(names) // rows)
+        top = (y0 + y1) / 2 - tall(rows, size) / 2
         for i, name in enumerate(names):
             col, row = divmod(i, rows)
             off = size / 2 + col * (size + MARK_GAP)
             cx = x0 + off if left else x1 - off
-            _mark(card, images.get(element_icon(name)), name, cx, top + row * step, size, up)
+            _mark(card, images.get(element_icon(name)), name, cx, top + row * (size + MARK_GAP), size)
+        off = (cols * size + (cols - 1) * MARK_GAP) / 2  # under the middle of the stack
+        _arrow(card, x0 + off if left else x1 - off, top + rows * size + (rows - 1) * MARK_GAP + 4, size, up)
 
 
 def _hp(foe: Enemy) -> str:

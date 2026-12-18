@@ -326,7 +326,7 @@ class ZzzEnemiesTest(unittest.TestCase):
         self.assertEqual(rec.teams[3].enemies[0].weak, ["Fire", "Electric"])
 
     def test_draws_weaknesses_beside_the_boss(self):
-        from bot.records_zzz import MARKS_TALL, _foes_h
+        from bot.records_zzz import _foes_h
         from bot.zzz_enemies import element_icon
         pic = Image.new("RGBA", (484, 668), (200, 40, 40, 255))
         icon = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -344,9 +344,12 @@ class ZzzEnemiesTest(unittest.TestCase):
         self.assertEqual(a.size, b.size)
         self.assertIsNotNone(ImageChops.difference(a, b).getbbox())  # the marks are drawn
         rec.teams[1].enemies[0].weak = ["Physical", "Ice", "Wind"]  # three on a side (a symbol not loaded: its name)
-        self.assertEqual(_foes_h(rec), _foes_h(plain) + MARKS_TALL)
-        img = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images)))
+        self.assertEqual(_foes_h(rec), _foes_h(plain))  # three on a side, one arrow under them: no taller either
+        with mock.patch("bot.records_zzz._arrow", wraps=__import__("bot.records_zzz").records_zzz._arrow) as arrow:
+            img = Image.open(io.BytesIO(draw_records("zzz", "1300000001", [rec], images)))
         self.assertEqual(img.width, W)
+        ups = [c.args[-1] for c in arrow.call_args_list]  # one arrow a side, whatever the number of symbols over it
+        self.assertEqual((ups.count(True), ups.count(False)), (len(rec.teams), len(rec.teams)))
 
     def test_shiyu_draws_no_weaknesses(self):
         """The marks are Deadly Assault's only: Shiyu Defense's card is the same with or without them."""
