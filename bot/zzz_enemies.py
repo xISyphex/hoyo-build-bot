@@ -55,7 +55,7 @@ INDEXES = {"sd": "shiyu.json", "da": "boss.json"}  # each mode's season list
 PATHS = {"sd": "en/shiyu/{season}.json", "da": "en/boss/{season}.json"}
 REGULAR, ADVERSITY = 1001, 1002  # Deadly Assault's zone types
 ADJUST = {REGULAR: "10", ADVERSITY: "13"}  # and their levels' rows in boss_adjust (1001 to 1029, 1301 to 1324)
-CACHE_VERSION = 4  # 4: a Deadly Assault boss's HP over all its levels; 3: Shiyu Defense's enemy rows
+CACHE_VERSION = 5  # 5: Shiyu Defense's battles also by place ("battle:1"); 4: a Deadly Assault boss's HP over all its levels; 3: Shiyu Defense's enemy rows
 
 # The day each ZZZ version went live (global), to tell which one a season ran in: Hakushin's season lists have only
 # dates. From the publisher's announcements as reported by Gematsu, RPGSite and others (1.0 to 1.3 from the same
@@ -176,19 +176,22 @@ def _first_room(zone: dict) -> dict:
 def season_bosses(mode: str, season: Any, waves: bool = True) -> dict[str, Any]:
     """Battle -> its boss for one season, under every key a record can name it by:
 
-    Shiyu Defense: each final-frontier battle's layer id (62061051), and under "_waves" each one's enemies (see
-    room_waves; waves=False leaves them out).
+    Shiyu Defense: each final-frontier battle's layer id (62061051) and its place ("battle:1" to "battle:3"), and
+    under "_waves" each one's enemies by the same keys (see room_waves; waves=False leaves them out).
     Deadly Assault: each regular boss's place ("1" to "3") and "adversity", and each one's name (the zone's and the
     monster's) as "name:<name_key>" ("adversity-name:..." for Adversity Mode's). Its rooms hold the boss alone."""
     out: dict[str, Any] = {}
+    final = sorted((z for z in _zones(season) if mode == "sd" and int(_num(z[1].get("goal_type"))) == 2),
+                   key=lambda z: int(_num(z[0])))
     for zone_id, zone, kind in _zones(season):
         if mode == "sd":
             if int(_num(zone.get("goal_type"))) != 2 or not zone.get("layer_room"):
                 continue
             if boss := room_boss(_first_room(zone), zone.get("monster_level")):
-                out[zone_id] = [boss]
+                place = f"battle:{[z[0] for z in final].index(zone_id) + 1}"  # a battle not played is found by its place
+                out[zone_id] = out[place] = [boss]
                 if waves and (rows := room_waves(_first_room(zone), zone.get("monster_level"), boss)):
-                    out.setdefault("_waves", {})[zone_id] = rows
+                    out.setdefault("_waves", {})[zone_id] = out["_waves"][place] = rows
         elif mode == "da" and kind in (REGULAR, ADVERSITY):
             boss = room_boss(_first_room(zone), zone.get("monster_level"))
             if not boss:
@@ -213,7 +216,7 @@ def season_bosses(mode: str, season: Any, waves: bool = True) -> dict[str, Any]:
 
 
 def node_slot(mode: str, key: str) -> str:
-    if key.startswith("_"):  # "_waves": the enemy rows, not a battle
+    if key.startswith(("_", "battle:")):  # "_waves": the enemy rows, not a battle; "battle:1": one already listed
         return ""
     if mode == "sd":
         return "final"
@@ -331,6 +334,32 @@ def earlier_seasons(index: dict, season: str) -> list[tuple[str, str]]:
     return [(k, d) for _, k, d in sorted(past, reverse=True)]
 
 
+def running(index: dict, now: dt.datetime) -> tuple[str, dict] | None:
+    """The season of a season list (Hakushin's shiyu.json / boss.json, or Star Rail's maze.json and the like) that
+    runs at now (the server's clock, naive): (its id, its entry), the latest to start when several do."""
+    found = []
+    for key, entry in (index or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            begin = dt.datetime.fromisoformat(str(entry.get("live_begin") or entry.get("begin") or ""))
+            end = dt.datetime.fromisoformat(str(entry.get("live_end") or entry.get("end") or ""))
+        except ValueError:
+            continue
+        if begin <= now < end:
+            found.append((begin, str(key), entry))
+    if not found:
+        return None
+    _, key, entry = max(found, key=lambda f: (f[0], order(f[1])))
+    return key, entry
+
+
+def season_info(key: str, entry: dict) -> dict:
+    """A season list entry as records.set_season takes it."""
+    return {"id": key, "name": clean(entry.get("en")), "begin": entry.get("live_begin") or entry.get("begin"),
+            "end": entry.get("live_end") or entry.get("end")}
+
+
 class ZzzEnemies:
     def __init__(self, cache_dir: str | Path):
         self.path = Path(cache_dir) / "zzz_enemies.json"
@@ -393,6 +422,25 @@ class ZzzEnemies:
             add_changes(mode, found, history)
             if all("change" in e for e in wanted):
                 return
+
+    async def current_season(self, session, mode: str, now: dt.datetime) -> dict | None:
+        """The season running at now (the server's clock), from the live season list, for a record HoYoLAB sent
+        without one (see records.set_season); None when it isn't known."""
+        if mode not in INDEXES:
+            return None
+        try:
+            async with session.get(f"{HAKUSHIN}/manifest.json") as resp:
+                manifest = await resp.json(content_type=None) if resp.status == 200 else {}
+            version = ((manifest or {}).get("zzz") or {}).get("live")
+            if not version:
+                return None
+            async with session.get(f"{HAKUSHIN}/zzz/{version}/{INDEXES[mode]}") as resp:
+                index = await resp.json(content_type=None) if resp.status == 200 else {}
+        except Exception as exc:
+            log.info("No %s season list: %s", mode, exc)
+            return None
+        found = running(index, now)
+        return season_info(*found) if found else None
 
     async def enemies(self, session, mode: str, season_id="", starts: str = "") -> dict[str, Any]:
         """Battle -> its boss for this season, and Shiyu Defense's enemy rows under "_waves" (see season_bosses; empty

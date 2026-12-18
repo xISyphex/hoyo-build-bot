@@ -83,6 +83,10 @@ class Team:
     key: str = ""
     enemies: list[Enemy] = field(default_factory=list)  # the node's enemies (ZZZ: the boss), shown over its team
     waves: list[Wave] = field(default_factory=list)  # every wave with all its enemies (ZZZ: all its enemies), under them
+    # False for a node / battle of the current season the player hasn't played: drawn with its enemies from the game
+    # data and a "NOT ATTEMPTED YET" plate where the team and its results would be (see untried and settle)
+    attempted: bool = True
+    order: int = 0  # ZZZ: the battle's place in the game data (Shiyu Defense's battle 1 to 3, Deadly Assault's boss 1 to 3)
 
 
 @dataclass
@@ -324,14 +328,119 @@ def _starward(rec: Record, data, floor=None) -> None:
         rec.headline.insert(1, ("Starward", str(3 if stars == 1 else stars)))
 
 
+# Not attempted yet ---------------------------------------------------------------------------------------------
+#
+# A mode the player hasn't played this season still shows the season's deepest floor / final battles from the game
+# data: each node with its enemies and HP, and a "NOT ATTEMPTED YET" plate in place of its team and results; the
+# header's totals read DASH. A node left out of a run that was played (node 2, Starward, Adversity Mode, a knight)
+# gets the same plate. These teams carry attempted=False; settle (after the game data's lookup) drops any the game
+# data doesn't know, and a record with nothing left keeps its "No ... runs this season yet." message.
+
+DASH = "—"  # a total not reached yet
+TOP_FLOOR = {"moc": 12, "pf": 4, "apoc": 4}  # the deepest floor / difficulty, shown when none was played
+
+
+def untried(label: str, key: str, **kw) -> Team:
+    """A node / battle of this season not played yet."""
+    return Team(label, [], [], key=key, attempted=False, **kw)
+
+
+def _id(value) -> str:
+    """A season id as text, empty for none (HoYoLAB sends 0 for a season it has nothing on)."""
+    return str(value or "").strip() if str(value or "").strip() not in ("0", "None") else ""
+
+
+def _untried_floor(rec: Record, season_id, headline: list[tuple[str, str]]) -> None:
+    """Nothing played this season: the deepest floor's nodes and Starward, from the game data (see hsr_enemies)."""
+    rec.headline = headline
+    top = TOP_FLOOR[rec.mode]
+    rec.season = " · ".join(filter(None, (rec.season, f"{'Difficulty' if rec.mode == 'apoc' else 'Floor'} {_roman(str(top))}")))
+    rec.teams = [untried(_node_label(i), str(i)) for i in (1, 2, 3)]
+    rec.season_id = _id(season_id)
+    rec.floor_id, rec.floor_no = "", top
+
+
+def _untried_nodes(rec: Record) -> None:
+    """The shown floor's nodes not played (node 2, or Starward), each in its place."""
+    have = {t.key for t in rec.teams}
+    rec.teams += [untried(_node_label(i), str(i)) for i in (1, 2, 3) if str(i) not in have]
+    rec.teams.sort(key=lambda t: t.key)
+
+
+def settle(record: Record) -> None:
+    """After the game data's lookup (see set_enemies): drops each not-attempted team whose enemies the game data
+    doesn't know (no HP, no waves), puts ZZZ's battles in their order, and clears the record's message when there's
+    something to show; with nothing left, the record keeps its message, as before."""
+    if all(t.attempted for t in record.teams):
+        return
+    if record.mode in ("sd", "da"):
+        _order_battles(record)
+    record.teams = [t for t in record.teams if t.attempted or t.waves or any(e.hp for e in t.enemies)]
+    if record.teams:
+        record.empty = None
+
+
+def _order_battles(record: Record) -> None:
+    """ZZZ's regular battles by their place in the game data: a not-attempted one whose place was played is dropped,
+    and each is named by its place ("Battle 2", "Boss 3"). When a played battle's place isn't known, the
+    not-attempted ones are all dropped (which is which can't be told)."""
+    regular = [t for t in record.teams if not t.stage]
+    played = [t for t in regular if t.attempted]
+    if any(not t.order for t in played):
+        record.teams = [t for t in record.teams if t.attempted or t.stage]
+        return
+    taken = {t.order for t in played}
+    regular = sorted([t for t in regular if t.attempted or t.order not in taken], key=lambda t: t.order)
+    word = "Battle" if record.mode == "sd" else "Boss"
+    for t in regular:
+        t.label = f"{word} {t.order}"
+    record.teams = regular + [t for t in record.teams if t.stage]
+
+
+def set_season(record: Record, season: dict) -> None:
+    """The current season from the game data's season list ({"id", "name", "begin", "end"}, see hsr_enemies /
+    zzz_enemies current_season), for a record HoYoLAB sent without one (or without its name and dates: then only
+    when it's the same season)."""
+    if record.season_id and record.season_id != _id(season.get("id")):
+        return
+    record.season_id = _id(season.get("id"))
+    begin, end = (_when(season.get(k)) for k in ("begin", "end"))
+    if record.mode in ("sd", "da"):
+        record.starts = begin.date().isoformat() if begin else ""
+    elif season.get("name") and not record.season.startswith(str(season["name"])):
+        record.season = " · ".join(filter(None, (str(season["name"]), record.season)))  # before "Floor XII"
+    if begin and end and "–" not in record.season:  # HoYoLAB's dates, when it sent them, stay
+        _with_dates(record, begin, end)
+
+
+def _when(text) -> dt.datetime | None:
+    """'2026-12-14 04:00:00' (the server's own clock) as a datetime."""
+    try:
+        return dt.datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+
+
+SERVER_HOURS = {"America": -5, "Europe": 1}  # the servers' clocks (the rest are UTC+8)
+
+
+def server_now(game: str, uid: str) -> dt.datetime:
+    """The time on this UID's server's clock (naive), to find the season running there."""
+    from .card import server_name
+    hours = SERVER_HOURS.get(server_name(game, uid) or "", 8)
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours)).replace(tzinfo=None)
+
+
 # Star Rail -----------------------------------------------------------------------------------------------------
 
 
 @_dated(_first_season)
 def hsr_moc(data) -> Record:
     rec = Record("moc", "Memory of Chaos", _season(data.seasons, data.name))
+    season = getattr(data, "season", None) or getattr(next(iter(data.seasons or ()), None), "id", None)
     if not data.has_data or not (floor := _top_floor(data.floors)):
         rec.empty = "No Memory of Chaos runs this season yet."
+        _untried_floor(rec, season, [("Stars", f"{DASH} / 36"), ("Cycles", DASH)])
         return rec
     rec.headline = [("Stars", _stars(data.total_stars, 36)), ("Cycles", str(floor.round_num))]
     rec.floors = _moc_floors(data.floors)
@@ -339,15 +448,19 @@ def hsr_moc(data) -> Record:
     _starward(rec, data, floor)
     for i, node in enumerate(_nodes(floor), 1):
         rec.teams.append(Team(_node_label(i), [], [_hsr_member(c) for c in node.avatars], key=_node_key(floor, node)))
-    _boss_lookup(rec, getattr(data, "season", None), floor)
+    _untried_nodes(rec)
+    _boss_lookup(rec, season, floor)
     return rec
 
 
 @_dated(_first_season)
 def hsr_pf(data) -> Record:
     rec = Record("pf", "Pure Fiction", _season(data.seasons))
+    season = next(iter(data.seasons or ()), None)
+    season_id = getattr(season, "id", None) or getattr(data, "season_id", None)
     if not data.has_data or not (floor := _top_floor(data.floors)):
         rec.empty = "No Pure Fiction runs this season yet."
+        _untried_floor(rec, season_id, [("Stars", f"{DASH} / 12"), ("Score", DASH)])
         return rec
     nodes = _nodes(floor)
     total = sum(n.score for n in nodes)
@@ -356,37 +469,45 @@ def hsr_pf(data) -> Record:
     for i, node in enumerate(nodes, 1):
         rec.teams.append(Team(_node_label(i), [("score", _num(node.score))], [_hsr_member(c) for c in node.avatars],
                               key=_node_key(floor, node)))
-    season = next(iter(data.seasons or ()), None)
-    _boss_lookup(rec, getattr(season, "id", None) or getattr(data, "season_id", None), floor)
+    _untried_nodes(rec)
+    _boss_lookup(rec, season_id, floor)
     return rec
 
 
 @_dated(_first_season)
 def hsr_apoc(data) -> Record:
     rec = Record("apoc", "Apocalyptic Shadow", _season(data.seasons))
+    season = next(iter(data.seasons or ()), None)  # HoYoLAB sends this season's bosses with it, without level or HP
     if not data.has_data or not (floor := _top_floor(data.floors)):
         rec.empty = "No Apocalyptic Shadow runs this season yet."
-        return rec
-    nodes = _nodes(floor)
-    total = sum(n.score for n in nodes)
-    rec.headline = [("Stars", _stars(data.total_stars, 12)), ("Score", _num(total))]
-    _starward(rec, data, floor)
-    for i, node in enumerate(nodes, 1):
-        chips = [("score", _num(node.score))] + ([] if node.boss_defeated else [("text", "boss not defeated")])
-        rec.teams.append(Team(_node_label(i), chips, [_hsr_member(c) for c in node.avatars], key=_node_key(floor, node)))
-    season = next(iter(data.seasons or ()), None)  # HoYoLAB sends this season's bosses with it, without level or HP
+        _untried_floor(rec, getattr(season, "id", None), [("Stars", f"{DASH} / 12"), ("Score", DASH)])
+    else:
+        nodes = _nodes(floor)
+        total = sum(n.score for n in nodes)
+        rec.headline = [("Stars", _stars(data.total_stars, 12)), ("Score", _num(total))]
+        _starward(rec, data, floor)
+        for i, node in enumerate(nodes, 1):
+            chips = [("score", _num(node.score))] + ([] if node.boss_defeated else [("text", "boss not defeated")])
+            rec.teams.append(Team(_node_label(i), chips, [_hsr_member(c) for c in node.avatars], key=_node_key(floor, node)))
+        _untried_nodes(rec)
+        _boss_lookup(rec, getattr(season, "id", None), floor)
     bosses = {"1": "upper_boss", "2": "lower_boss", "3": "starward_boss"}
     for team in rec.teams:
         if boss := getattr(season, bosses.get(team.key, ""), None):
             team.enemies = [Enemy(getattr(boss, "name", "") or "", getattr(boss, "icon", None) or None)]
-    _boss_lookup(rec, getattr(season, "id", None), floor)
     return rec
 
 
-@_dated(lambda d: (lambda r: (r.season.begin_time, r.season.end_time))(next(r for r in d.records if r.has_data)))
+def _aa_record(data):
+    """The season shown: the first one played, else the first HoYoLAB lists (the current one, not played yet)."""
+    records = list(getattr(data, "records", None) or ())
+    return next((r for r in records if r.has_data), records[0] if records else None)
+
+
+@_dated(lambda d: (_aa_record(d).season.begin_time, _aa_record(d).season.end_time))
 def hsr_aa(data) -> Record:
     rec = Record("aa", "Anomaly Arbitration")
-    record = next((r for r in data.records if r.has_data), None)
+    record = _aa_record(data)
     if record is None:
         rec.empty = "No Anomaly Arbitration runs yet."
         return rec
@@ -396,28 +517,37 @@ def hsr_aa(data) -> Record:
     knights = [m for m in record.mini_boss_records if m.has_data]  # the header has the knights only; the King's
     rec.headline = [("Stars", str(record.mini_boss_stars)),       # numbers sit beside its own box
                     ("Cycles", str(sum(m.cycles_used for m in knights)))]
-    order = [m.id for m in record.mini_boss_records]
-    for mob in record.mini_boss_records:
-        if mob.has_data:
-            info = mobs.get(mob.id)
-            i = order.index(mob.id) + 1
+    if not record.has_data:
+        rec.empty = "No Anomaly Arbitration runs yet."
+        rec.headline = [("Stars", DASH), ("Cycles", DASH)]
+    order = [m.id for m in record.mini_boss_records] or [m.id for m in record.mini_bosses]
+    played = {m.id: m for m in record.mini_boss_records}
+    for i, mob_id in enumerate(order, 1):
+        info, mob = mobs.get(mob_id), played.get(mob_id)
+        foes = [Enemy(info.name, getattr(info, "icon", None) or None)] if info else []
+        key = f"{mob_id}|K{i}"
+        if mob is not None and mob.has_data:
             rec.teams.append(Team(f"Knight {_roman(str(i))}", [("stars", f"{mob.stars}/3"), ("cycles", str(mob.cycles_used))],
-                                  [_hsr_member(c) for c in mob.characters], key=f"{mob.id}|K{i}",
-                                  enemies=[Enemy(info.name, getattr(info, "icon", None) or None)] if info else []))
+                                  [_hsr_member(c) for c in mob.characters], key=key, enemies=foes))
+        else:
+            rec.teams.append(untried(f"Knight {_roman(str(i))}", key, enemies=foes))
     boss = record.boss_record
+    boss_info = getattr(record, "boss", None)
+    king_foes = [Enemy(boss_info.name, getattr(boss_info, "icon", None) or None)] if boss_info else []
     if boss and boss.has_data:
         hard = bool(boss.is_hard_mode)
-        boss_id = getattr(boss, "id", "") or getattr(record.boss, "id", "")
+        boss_id = getattr(boss, "id", "") or getattr(boss_info, "id", "")
         king = Team("Plight" if hard else "Standard", [("stars", f"{boss.stars}/3")],
                     [_hsr_member(c) for c in boss.characters], stage="King",
                     left=[("Cycles", str(boss.cycles_used))], plight=hard,
-                    key=f"{boss_id}:plight|PLIGHT" if hard else f"{boss_id}|KING",
-                    enemies=[Enemy(record.boss.name, getattr(record.boss, "icon", None) or None)])
+                    key=f"{boss_id}:plight|PLIGHT" if hard else f"{boss_id}|KING", enemies=king_foes)
         medal_type = getattr(boss, "medal_type", "") or (data.summary.medal_type if data.summary else "")
         if medal_type:
             king.right = [("Rank", medal_type.replace("_", " ").title())]
             rec.medal = getattr(boss, "medal_icon", None) or getattr(data.summary, "medal_icon", None) or None
         rec.teams.append(king)
+    elif boss_info is not None:  # the King not played: on its standard mode
+        rec.teams.append(untried("Standard", f"{getattr(boss_info, 'id', '')}|KING", stage="King", enemies=king_foes))
     return rec
 
 
@@ -432,22 +562,28 @@ def _clock(seconds: int | None) -> str:
 def zzz_sd(data) -> Record:
     rec = Record("sd", "Shiyu Defense")
     brief = getattr(data, "brief_info", None)
-    if brief is not None:  # the current Shiyu Defense (v2): a score and a ranking
-        fifth = data.fifth_frontier
-        if not (fifth and fifth.layers):
+    if brief is not None or hasattr(data, "fifth_frontier"):  # the current Shiyu Defense (v2): a score and a ranking
+        rec.season_id = _id(getattr(data, "schedule_id", ""))
+        fifth = getattr(data, "fifth_frontier", None)
+        layers = list(getattr(fifth, "layers", None) or ())
+        if brief is None or not layers:
             rec.empty = "No Shiyu Defense runs this season yet."
+            rec.headline = [("Score", DASH), ("Top", DASH)]
+            rec.teams = [untried(f"Battle {i}", f"battle:{i}", order=i) for i in (1, 2, 3)]
             return rec
         rec.headline = [("Score", _num(brief.score)), ("Rating", brief.rating or "-"), ("Top", brief.rank_percent)]
         if brief.total_clear_time:
             rec.headline.append(("Time", _clock(brief.total_clear_time)))
-        for i, layer in enumerate(fifth.layers, 1):
+        for i, layer in enumerate(layers, 1):
             chips = [("rating", layer.rating), ("score", _num(layer.score))]
             if layer.clear_time:
                 chips.append(("time", _clock(layer.clear_time)))
             boss = getattr(layer, "boss_icon", None)  # HoYoLAB sends the boss's picture only, without its name
+            place = int(getattr(layer, "id", 0) or 0) % 10  # 62061052: the final frontier's second battle
             rec.teams.append(Team(f"Battle {i}", chips, [_zzz_member(c) for c in layer.characters], bangboo=_bangboo(layer),
-                                  key=str(getattr(layer, "id", "")), enemies=[Enemy("", boss)] if boss else []))
-        rec.season_id = str(getattr(data, "schedule_id", "") or "")
+                                  key=str(getattr(layer, "id", "")), enemies=[Enemy("", boss)] if boss else [],
+                                  order=place if 1 <= place <= 3 else 0))
+        rec.teams += [untried(f"Battle {i}", f"battle:{i}", order=i) for i in (1, 2, 3) if len(layers) < 3]
         return rec
     # The older Shiyu Defense (v1): floors with a rating each
     if not data.has_data or not data.floors:
@@ -494,6 +630,8 @@ def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
         enemies = next((found[k] for k in keys if found.get(k)), None)
         if enemies:
             team.enemies = [made(e) for e in enemies]
+            if record.mode == "da" and not team.stage and team.attempted:  # which of the three bosses it is
+                team.order = next((int(p) for p in ("1", "2", "3") if found.get(p) and found[p][0] == enemies[0]), 0)
         if shown := next((waves[k] for k in keys if waves.get(k)), None):
             team.waves = [Wave([made(e) for e in w.get("enemies") or () if isinstance(e, dict)], bool(w.get("endless")),
                                int(w.get("waves") or 0)) for w in shown if isinstance(w, dict)]
@@ -515,8 +653,14 @@ def _da_team(c, label: str, place: str) -> Team:
 @_dated(lambda d: (d.start_time, d.end_time))
 def zzz_da(data) -> Record:
     rec = Record("da", "Deadly Assault")
+    rec.season_id = _id(getattr(data, "id", ""))
+    start = getattr(data, "start_time", None)
+    rec.starts = start.date().isoformat() if isinstance(start, dt.datetime) and start.year > 2000 else ""
     if not data.has_data or not data.challenges:
         rec.empty = "No Deadly Assault runs this season yet."
+        rec.headline = [("Score", DASH), ("Stars", DASH), ("Top", DASH)]
+        rec.teams = [untried(f"Boss {i}", str(i), order=i) for i in (1, 2, 3)]
+        rec.teams.append(untried("Adversity", "adversity", stage="Adversity Mode"))
         return rec
     # The header has the three regular bosses only; Adversity Mode's numbers sit beside its own box
     rec.headline = [("Score", _num(sum(c.score for c in data.challenges))), ("Stars", str(sum(c.star for c in data.challenges))),
@@ -530,9 +674,10 @@ def zzz_da(data) -> Record:
         if getattr(data, "hard_rank_percent", None):
             team.right = [("Top", data.hard_rank_percent)]
         rec.teams.append(team)
-    rec.season_id = str(getattr(data, "id", "") or "")
-    start = getattr(data, "start_time", None)
-    rec.starts = start.date().isoformat() if isinstance(start, dt.datetime) else ""
+    if len(data.challenges) < 3:  # the bosses not fought: which they are is told by their place (see settle)
+        rec.teams[len(data.challenges):len(data.challenges)] = [untried(f"Boss {i}", str(i), order=i) for i in (1, 2, 3)]
+    if not getattr(data, "hard_challenges", None):  # Adversity Mode not played
+        rec.teams.append(untried("Adversity", "adversity", stage="Adversity Mode"))
     return rec
 
 

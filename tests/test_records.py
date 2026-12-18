@@ -42,7 +42,10 @@ class ReadersTest(unittest.TestCase):
     def test_two_nodes_without_starward(self):
         data = F.pf()
         data.floors[0].node_3 = None
-        self.assertEqual([t.label for t in R.hsr_pf(data).teams], ["Node 1", "Node 2"])
+        rec = R.hsr_pf(data)  # Starward not played: shown with its enemies, when the game data has them (see settle)
+        self.assertEqual([(t.label, t.attempted) for t in rec.teams], [("Node 1", True), ("Node 2", True), ("Starward", False)])
+        R.settle(rec)
+        self.assertEqual([t.label for t in rec.teams], ["Node 1", "Node 2"])
 
     def test_starward_shown_whenever_it_was_played(self):
         self.assertEqual(dict(R.hsr_pf(F.pf()).headline)["Starward"], "2")
@@ -205,12 +208,14 @@ class ZzzEnemiesTest(unittest.TestCase):
     def test_shiyu_defense_final_battles_by_their_boss(self):
         from bot.zzz_enemies import season_bosses
         found = season_bosses("sd", _shiyu(62061))
-        self.assertEqual(found.keys(), {"62061051", "62061052", "_waves"})  # the final frontier's battles only
+        # the final frontier's battles only, by layer id and by place
+        self.assertEqual(found.keys(), {"62061051", "62061052", "battle:1", "battle:2", "_waves"})
+        self.assertIs(found["battle:2"], found["62061052"])
         art = "https://static.nanoka.cc/assets/zzz/Monster_Sentinel.webp"
         self.assertEqual(found["62061051"], [{"id": 31531, "monster": 30048, "name": "Airspace Sentinel", "level": 70,
                                               "hp": 50615124, "art": art, "icon": art, "rank": "boss"}])
         self.assertEqual(found["62061052"][0]["name"], "Miasmic - Doppelganger - The Defector")
-        self.assertEqual(found["_waves"].keys(), {"62061051", "62061052"})
+        self.assertEqual(found["_waves"].keys(), {"62061051", "62061052", "battle:1", "battle:2"})
         self.assertNotIn("_waves", season_bosses("sd", _shiyu(62061), waves=False))
 
     # Shiyu Defense 62062's first final battle, as Hakushin's 3.4 data has it (en/shiyu/62062.json): its four kinds of
@@ -864,3 +869,174 @@ class StatsTest(unittest.TestCase):
             self.assertTrue(image_urls(p) or p is empty)
             self.assertEqual(Image.open(io.BytesIO(draw_stats(p, {}))).width, 1200)
         json.dumps(stats.Profile("genshin", "1").__dict__)  # plain data
+
+
+def _foe(name, hp=1000, **kw):
+    return dict({"name": name, "hp": hp, "level": 95, "art": f"{name}.png"}, **kw)
+
+
+class NotAttemptedTest(unittest.TestCase):
+    """A mode not played this season still shows its deepest floor / final battles from the game data, each node with
+    a NOT ATTEMPTED YET plate; nodes left out of a run get the same."""
+
+    def test_memory_of_chaos_not_played_shows_the_deepest_floor(self):
+        data = F.moc()
+        data.has_data, data.floors, data.season = False, [], 1037
+        rec = R.hsr_moc(data)
+        self.assertEqual([(t.label, t.key, t.attempted, t.members) for t in rec.teams],
+                         [("Node 1", "1", False, []), ("Node 2", "2", False, []), ("Starward", "3", False, [])])
+        self.assertEqual(rec.headline, [("Stars", "— / 36"), ("Cycles", "—")])
+        self.assertEqual((rec.season_id, rec.floor_id, rec.floor_no), ("1037", "", 12))
+        self.assertEqual(rec.season, "Lupine Moon · Floor XII · 6 Oct – 17 Nov")
+        R.set_enemies(rec, {"1": [_foe("Boss A")], "2": [_foe("Boss B")], "3": [_foe("Boss C")],
+                            "_waves": {"1": [{"enemies": [_foe("Boss A", rank="boss")]}]}})
+        R.settle(rec)
+        self.assertIsNone(rec.empty)  # drawn as a card, not the message
+        self.assertEqual([t.enemies[0].name for t in rec.teams], ["Boss A", "Boss B", "Boss C"])
+        self.assertEqual(rec.teams[0].waves[0].enemies[0].rank, "boss")
+
+    def test_game_data_not_found_keeps_the_message(self):
+        data = F.pf()
+        data.has_data = False
+        rec = R.hsr_pf(data)
+        R.set_enemies(rec, {})
+        R.settle(rec)
+        self.assertEqual((rec.teams, rec.empty), ([], "No Pure Fiction runs this season yet."))
+
+    def test_hoyolab_names_without_hp_are_not_enough(self):
+        data = F.apoc()  # HoYoLAB names the season's bosses, but only the game data has their HP
+        data.has_data = False
+        data.seasons[0].upper_boss = F.NS(name="Upper", icon="u.png")
+        rec = R.hsr_apoc(data)
+        self.assertEqual(rec.teams[0].enemies[0].name, "Upper")
+        R.settle(rec)
+        self.assertEqual(rec.teams, [])
+        self.assertTrue(rec.empty)
+
+    def test_a_node_left_out_gets_the_plate(self):
+        data = F.apoc()
+        data.floors[0].node_2 = None
+        rec = R.hsr_apoc(data)
+        self.assertEqual([(t.key, t.attempted) for t in rec.teams], [("1", True), ("2", False), ("3", True)])
+        self.assertEqual(rec.headline[0], ("Stars", "12 / 12"))  # the run's own totals stay
+        R.set_enemies(rec, {"2": [_foe("Lower")]})
+        R.settle(rec)
+        self.assertEqual([t.key for t in rec.teams], ["1", "2", "3"])
+        self.assertEqual(rec.teams[1].enemies[0].name, "Lower")
+
+    def test_season_from_the_game_data_when_hoyolab_has_none(self):
+        data = F.pf()
+        data.has_data, data.seasons = False, []
+        rec = R.hsr_pf(data)
+        self.assertEqual((rec.season_id, rec.season), ("", "Floor IV"))
+        R.set_season(rec, {"id": "2028", "name": "Fiction Made Truth", "begin": "2026-11-30 04:00:00",
+                           "end": "2027-01-11 04:00:00"})
+        self.assertEqual((rec.season_id, rec.season), ("2028", "Fiction Made Truth · Floor IV · 30 Nov – 11 Jan"))
+        other = R.hsr_pf(data)
+        other.season_id = "2027"  # HoYoLAB's own season, not the one the list says: kept as it is
+        R.set_season(other, {"id": "2028", "name": "Fiction Made Truth", "begin": "2026-11-30 04:00:00", "end": "2027-01-11 04:00:00"})
+        self.assertEqual((other.season_id, other.season), ("2027", "Floor IV"))
+        sd = R.zzz_sd(F.NS(schedule_id=0, brief_info=None, fifth_frontier=None, begin_time=None, end_time=None))
+        R.set_season(sd, {"id": "62063", "name": "Critical Node", "begin": "2026-12-11 04:00:00", "end": "2026-12-25 03:59:59"})
+        self.assertEqual((sd.season_id, sd.starts, sd.season), ("62063", "2026-12-11", "11 Dec – 25 Dec"))
+
+    def test_season_running_now(self):
+        import datetime as dt
+        from bot.zzz_enemies import running
+        index = {"62062": {"begin": "2026-11-27 04:00:00", "end": "2026-12-11 03:59:59"},
+                 "62063": {"begin": "2026-12-11 04:00:00", "end": "2026-12-25 03:59:59"},
+                 "1035": {"begin": "", "end": ""}, "x": "not a season"}
+        self.assertEqual(running(index, dt.datetime(2026, 12, 18))[0], "62063")
+        self.assertEqual(running(index, dt.datetime(2026, 12, 11, 3, 30))[0], "62062")
+        self.assertIsNone(running(index, dt.datetime(2027, 3, 1)))
+        now = R.server_now("hsr", "700000000")  # Europe: UTC+1
+        utc = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+        self.assertAlmostEqual((now - utc).total_seconds(), 3600, delta=60)
+
+    def test_anomaly_arbitration_not_played(self):
+        data = F.aa()
+        record = data.records[0]
+        record.has_data, record.boss_record = False, None
+        for m in record.mini_boss_records:
+            m.has_data = False
+        rec = R.hsr_aa(data)
+        self.assertEqual([(t.label, t.key, t.attempted, t.stage) for t in rec.teams],
+                         [("Knight I", "1|K1", False, ""), ("Knight II", "2|K2", False, ""), ("Knight III", "3|K3", False, ""),
+                          ("Standard", "|KING", False, "King")])
+        self.assertEqual(rec.headline, [("Stars", "—"), ("Cycles", "—")])
+        self.assertEqual(rec.season, "Knights of the Scale · 13 Oct – 24 Nov")
+
+    def test_anomaly_arbitration_a_knight_and_the_king_left_out(self):
+        data = F.aa()
+        data.records[0].mini_boss_records[1].has_data = False
+        data.records[0].boss_record = None
+        rec = R.hsr_aa(data)
+        self.assertEqual([(t.label, t.attempted) for t in rec.teams],
+                         [("Knight I", True), ("Knight II", False), ("Knight III", True), ("Standard", False)])
+
+    def test_shiyu_defense_not_played(self):
+        data = F.sd()
+        data.brief_info, data.fifth_frontier = None, None
+        rec = R.zzz_sd(data)
+        self.assertEqual([(t.label, t.key, t.attempted) for t in rec.teams],
+                         [("Battle 1", "battle:1", False), ("Battle 2", "battle:2", False), ("Battle 3", "battle:3", False)])
+        self.assertEqual((rec.headline, rec.season_id), ([("Score", "—"), ("Top", "—")], "62059"))
+
+    def test_shiyu_defense_a_battle_left_out(self):
+        data = F.sd()
+        data.fifth_frontier.layers = [data.fifth_frontier.layers[0], data.fifth_frontier.layers[2]]  # battles 1 and 3
+        rec = R.zzz_sd(data)
+        found = {"62059051": [_foe("A")], "62059053": [_foe("C")], "battle:1": [_foe("A")], "battle:2": [_foe("B")],
+                 "battle:3": [_foe("C")]}
+        R.set_enemies(rec, found)
+        R.settle(rec)
+        self.assertEqual([(t.label, t.attempted, t.enemies[0].name) for t in rec.teams],
+                         [("Battle 1", True, "A"), ("Battle 2", False, "B"), ("Battle 3", True, "C")])
+
+    def test_deadly_assault_not_played(self):
+        rec = R.zzz_da(F.NS(id=0, has_data=False, challenges=[], hard_challenges=[], start_time=None, end_time=None))
+        self.assertEqual([(t.label, t.key, t.attempted, t.stage) for t in rec.teams],
+                         [("Boss 1", "1", False, ""), ("Boss 2", "2", False, ""), ("Boss 3", "3", False, ""),
+                          ("Adversity", "adversity", False, "Adversity Mode")])
+        self.assertEqual(rec.headline, [("Score", "—"), ("Stars", "—"), ("Top", "—")])
+        self.assertEqual((rec.season_id, rec.starts), ("", ""))
+
+    def test_deadly_assault_bosses_by_their_place(self):
+        data = F.da()
+        data.challenges = [data.challenges[2], data.challenges[0]]  # Pompey (the game's 3rd), then the Butcher (1st)
+        data.hard_challenges = []
+        rec = R.zzz_da(data)
+        pompey, butcher, marionette = _foe("Notorious - Pompey"), _foe("Notorious - Dead End Butcher"), _foe("Notorious - Marionette")
+        R.set_enemies(rec, {"1": [butcher], "2": [marionette], "3": [pompey], "adversity": [_foe("Priest")],
+                            "name:notoriouspompey": [dict(pompey)], "name:notoriousdeadendbutcher": [dict(butcher)]})
+        R.settle(rec)
+        self.assertEqual([(t.label, t.attempted, t.enemies[0].name) for t in rec.teams],
+                         [("Boss 1", True, "Notorious - Dead End Butcher"), ("Boss 2", False, "Notorious - Marionette"),
+                          ("Boss 3", True, "Notorious - Pompey"), ("Adversity", False, "Priest")])
+        self.assertEqual(rec.teams[0].members[0].id, "1191")
+
+    def test_deadly_assault_bosses_not_placed_drop_the_plates(self):
+        data = F.da()
+        data.challenges = data.challenges[:2]
+        rec = R.zzz_da(data)
+        R.set_enemies(rec, {"2": [_foe("Someone else")], "3": [_foe("Third")]})  # the Butcher isn't in the game data
+        R.settle(rec)
+        self.assertEqual([(t.label, t.attempted) for t in rec.teams], [("Boss 1", True), ("Boss 2", True), ("Adversity", True)])
+
+    def test_cards_draw_the_plates(self):
+        hsr = R.hsr_moc(F.moc())
+        hsr.teams[1] = R.untried("Node 2", "2", enemies=[R.Enemy("Boss", hp=1000, level=95)])
+        hsr.teams[2].attempted, hsr.teams[2].members = False, []
+        img = Image.open(io.BytesIO(draw_records("hsr", "800069903", [hsr], {})))
+        self.assertEqual(img.width, W)
+        empty = R.hsr_moc(F.moc())
+        empty.teams = [R.untried(f"Node {i}", str(i), enemies=[R.Enemy("Boss", hp=1000)]) for i in (1, 2, 3)]
+        empty.headline = [("Stars", "— / 36"), ("Cycles", "—")]
+        self.assertEqual(Image.open(io.BytesIO(draw_records("hsr", "800069903", [empty], {}))).width, W)
+        zzz = R.zzz_da(F.NS(id=0, has_data=False, challenges=[], hard_challenges=[], start_time=None, end_time=None))
+        for t in zzz.teams:
+            t.enemies = [R.Enemy("Boss", hp=1000, level=70)]
+        sd = R.zzz_sd(F.sd())
+        sd.teams[2] = R.untried("Battle 3", "battle:3", enemies=[R.Enemy("Boss", hp=1000, level=70)])
+        img = Image.open(io.BytesIO(draw_records("zzz", "1300003409", [zzz, sd], {})))
+        self.assertGreater(img.height, 900)
