@@ -51,9 +51,9 @@ PORT = 50  # the portrait's size
 ROW_FONT = 21  # an enemy's name and HP
 BOSS_FADE = 0.55  # the boss behind the rows at most this opaque, fainter where the rows are
 RANK_COLOR = {"boss": (255, 120, 96), "elite": (200, 150, 255)}  # the tag and the portrait's rim
-MARK = 58  # an element's symbol beside the boss (Deadly Assault), as large as fits up to this
-MARK_MIN = 34  # and at least this, else in two columns
-MARK_GAP = 8  # between two of them
+MARK = 40  # an element's symbol beside the boss (Deadly Assault), as large as fits up to this
+MARK_MIN = 26  # and at least this, else in two columns
+MARK_GAP = 6  # between two of them
 STAGE_H = 48  # the line over a stage of its own (Adversity Mode)
 SIDE_W = 190  # a stage's own numbers, as readouts beside its cartridge
 SIDE_H = 220  # and at most this tall, centred on it
@@ -462,11 +462,12 @@ def _arrow_h(size: int) -> int:
 
 
 def _glow(card: Image.Image, x: float, y: float, w: int, h: int, r: int) -> None:
-    """A soft dark glow behind w x h at (x, y), so what's drawn on it reads on the boss's picture."""
-    pad = 14
+    """A soft dark glow behind w x h at (x, y), so what's drawn on it reads on the boss's picture; it spreads in
+    step with what it's behind."""
+    pad = max(6, round(max(w, h) * 0.25))
     glow = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
     ImageDraw.Draw(glow).rounded_rectangle((pad, pad, pad + w, pad + h), r, fill=(4, 4, 8, 170))
-    card.alpha_composite(glow.filter(ImageFilter.GaussianBlur(7)), (round(x - pad), round(y - pad)))
+    card.alpha_composite(glow.filter(ImageFilter.GaussianBlur(pad / 2)), (round(x - pad), round(y - pad)))
 
 
 def _mark(card: Image.Image, icon: Image.Image | None, name: str, cx: float, top: float, size: int) -> None:
