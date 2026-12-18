@@ -33,6 +33,11 @@ rows (2001 on) are for other modes.
 Deadly Assault scores the damage dealt, but its bosses' HP is real: beating one ends the fight early for a time bonus.
 It is fixed for the season (each boss at monster level 70, alone in its room).
 
+What a boss is weak to and resists: each monster's "element" gives 1 for an element it's weak to and -1 for one it
+resists (physical, fire, ice, electric, ether, wind); each room's "monster_weakness" and "monster_resistance" list
+the same by name ({"201": "Fire"}) for the room as a whole. The boss's own are used, else the room's when the monster
+has none (Adversity Mode's bosses: their monster entries are all 0, their rooms hold them alone).
+
 A season's bosses never change, so each one's are kept in zzz_enemies.json once found.
 """
 
@@ -55,7 +60,7 @@ INDEXES = {"sd": "shiyu.json", "da": "boss.json"}  # each mode's season list
 PATHS = {"sd": "en/shiyu/{season}.json", "da": "en/boss/{season}.json"}
 REGULAR, ADVERSITY = 1001, 1002  # Deadly Assault's zone types
 ADJUST = {REGULAR: "10", ADVERSITY: "13"}  # and their levels' rows in boss_adjust (1001 to 1029, 1301 to 1324)
-CACHE_VERSION = 5  # 5: Shiyu Defense's battles also by place ("battle:1"); 4: a Deadly Assault boss's HP over all its levels; 3: Shiyu Defense's enemy rows
+CACHE_VERSION = 6  # 6: a boss's weaknesses and resistances ("weak", "resist"); 5: Shiyu Defense's battles also by place ("battle:1"); 4: a Deadly Assault boss's HP over all its levels; 3: Shiyu Defense's enemy rows
 
 # The day each ZZZ version went live (global), to tell which one a season ran in: Hakushin's season lists have only
 # dates. From the publisher's announcements as reported by Gematsu, RPGSite and others (1.0 to 1.3 from the same
@@ -106,15 +111,46 @@ def tier(image: str | None) -> int:
     return int(m.group(1)) if m else 0
 
 
-def enemy(variant: str, monster: dict, level, rank: str = "") -> dict:
+# The elements as the game data names them (its ids 200 to 205, in this order) and as the card's icons do
+ELEMENTS = ("Physical", "Fire", "Ice", "Electric", "Ether", "Wind")
+
+
+def element_icon(name: str) -> str:
+    """An element's symbol on Hakushin (the build card's): 'Fire' -> .../assets/zzz/IconFire.webp."""
+    return f"{HAKUSHIN}/assets/zzz/Icon{name}.webp"
+
+
+def _named(values: Any) -> list[str]:
+    """A room's {"201": "Fire", "202": "Ice"} as the elements, in the game's order."""
+    names = {str(v).strip().casefold() for v in (values.values() if isinstance(values, dict) else values or ())
+             if isinstance(v, str)}
+    return [e for e in ELEMENTS if e.casefold() in names]
+
+
+def elements(monster: dict, room: dict | None = None) -> tuple[list[str], list[str]]:
+    """What a monster is weak to and what it resists, each in the game's order: its own "element" values (1 weak,
+    -1 resists), else (room given, and the monster has none) the room's monster_weakness and monster_resistance."""
+    own = monster.get("element") if isinstance(monster.get("element"), dict) else {}
+    values = {str(k).casefold(): _num(v) for k, v in own.items()}
+    weak = [e for e in ELEMENTS if values.get(e.casefold(), 0) > 0]
+    resist = [e for e in ELEMENTS if values.get(e.casefold(), 0) < 0]
+    if not weak and not resist and isinstance(room, dict):
+        weak, resist = _named(room.get("monster_weakness")), _named(room.get("monster_resistance"))
+        resist = [e for e in resist if e not in weak]
+    return weak, resist
+
+
+def enemy(variant: str, monster: dict, level, rank: str = "", room: dict | None = None) -> dict:
     """One monster as the card shows it: {"id" (the room's variant), "monster" (Hakushin's monster id), "name", "level",
-    "hp", "art" (its card picture, also its portrait in the enemy rows), "rank"}. rank: "boss" for the room's boss,
-    else "elite" for a bigger monster (BossCardLv02 and up) and "" for an add."""
+    "hp", "art" (its card picture, also its portrait in the enemy rows), "rank", "weak" and "resist" (the elements, see
+    elements; room: the room to fall back on)}. rank: "boss" for the room's boss, else "elite" for a bigger monster
+    (BossCardLv02 and up) and "" for an add."""
     hp = _num((monster.get("stats") or {}).get("hp"))
     art = art_url(monster.get("image"))
+    weak, resist = elements(monster, room)
     return {"id": int(_num(variant)), "monster": int(_num(monster.get("id"))), "name": clean(monster.get("name")),
             "level": int(_num(level)), "hp": int(hp + 0.5) if hp > 0 else None, "art": art, "icon": art,
-            "rank": rank or ("elite" if tier(monster.get("image")) >= 2 else "")}
+            "rank": rank or ("elite" if tier(monster.get("image")) >= 2 else ""), "weak": weak, "resist": resist}
 
 
 def _boss_key(room: dict) -> str | None:
@@ -128,9 +164,9 @@ def _boss_key(room: dict) -> str | None:
 
 
 def room_boss(room: dict, level) -> dict | None:
-    """The room's boss (see _boss_key)."""
+    """The room's boss (see _boss_key), its weaknesses and resistances the room's when it has none of its own."""
     key = _boss_key(room)
-    return enemy(key, room["monster_list"][key], level, "boss") if key else None
+    return enemy(key, room["monster_list"][key], level, "boss", room) if key else None
 
 
 def room_waves(room: dict, level, boss: dict | None = None) -> list[dict]:
@@ -141,7 +177,7 @@ def room_waves(room: dict, level, boss: dict | None = None) -> list[dict]:
     key = _boss_key(room)
     if not key:
         return []
-    boss = boss or enemy(key, room["monster_list"][key], level, "boss")
+    boss = boss or enemy(key, room["monster_list"][key], level, "boss", room)
     rest = [enemy(k, m, level) for k, m in room["monster_list"].items() if k != key and isinstance(m, dict)]
     rest.sort(key=lambda e: (e["rank"] != "elite", -(e["hp"] or 0)))
     return [{"enemies": [boss] + rest, "waves": int(_num(room.get("waves_num")))}]
