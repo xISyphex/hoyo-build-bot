@@ -27,7 +27,12 @@ or for a wave-based stage the last wave's (EliteGroup.json, then InfiniteEliteGr
 Arbitration's 345+); one in neither table falls back to the variant's own group, then to ×1. Pure Fiction's
 param_list[1] is the HPAddedRatio its wave ability (FantasticStory_Wave_Ability_0001) gives every enemy of the wave.
 A boss with several HP bars (MaxMonsterPhase) shows its HP per bar and the bar count, like the site ("HP 6,241,196
-x 2"); bars of different size (PhaseList's PhaseMaxHPRatio) are each shown.
+x 2"); bars of different size (PhaseList's PhaseMaxHPRatio) are each shown. A boss Hakushin gives no bars is looked up
+in the game's own files (hsr_gamedata), which also tell of a Voracity that is the boss's own (Anomaly Arbitration's
+Divine Skull of Indulgence: three bars and "Ravenous Primal Desire", with no Voracity on the stage).
+
+A node's boss is the boss of its last wave (whatever its place in the line), else that wave's first elite, else its
+first enemy: it comes first among the shown enemies, and its figure is the one behind the wave rows.
 
 The data version is the site's default (the manifest's latest), then the live one.
 
@@ -45,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from .effective import HAKUSHIN
+from .hsr_gamedata import GAME_DATA, GameData
 from .zzz_enemies import running, season_info
 
 log = logging.getLogger(__name__)
@@ -54,8 +60,14 @@ PATHS = {"moc": "en/maze/{season}.json", "pf": "en/story/{season}.json", "apoc":
 INDEXES = {"moc": "maze.json", "pf": "maze_extra.json", "apoc": "maze_boss.json", "aa": "maze_peak.json"}  # seasons
 ELATION_ICON = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/path/Elation.png"  # the path's mark
 MAX_SHOWN = 3  # enemies per node, at most
-CACHE_VERSION = 10  # 10: each node's waves with all their enemies, under "_waves"
+CACHE_VERSION = 11  # 11: the boss first; bars and own Voracity from the game's files where Hakushin has none
 RANKS = {"BigBoss": "boss", "LittleBoss": "boss", "Elite": "elite"}  # monster.json's rank; the rest are adds
+RANK_ORDER = {"boss": 0, "elite": 1, "": 2}
+
+
+def rank(monster_id, names: dict) -> str:
+    """"boss", "elite" or "" (an add), from monster.json."""
+    return RANKS.get((names.get(str(base_id(monster_id))) or {}).get("rank"), "")
 
 
 def base_id(monster_id) -> int:
@@ -105,6 +117,7 @@ class Tables:
         self.elite = {int(r["EliteGroup"]): r for r in elite_groups or () if isinstance(r, dict) and "EliteGroup" in r}
         self.infinite = {int(r["EliteGroup"]): r for r in infinite_groups or () if isinstance(r, dict) and "EliteGroup" in r}
         self.values = values or {}
+        self.extra: dict[int, dict] = {}  # variant id -> what the game's files add (see hsr_gamedata.GameData.monster)
 
     def _elite(self, group, variant: dict, waves: bool) -> dict:
         for g in (int(_num(group)), int(_num(variant.get("EliteGroup")))):  # the stage's / wave's, else the variant's
@@ -134,7 +147,15 @@ class Tables:
         bars = int(_num(value.get("MaxMonsterPhase"), 1)) or 1
         phases = [_num(p.get("PhaseMaxHPRatio", p.get("phase_max_hp_ratio")), 1)  # Hakushin writes it both ways
                   for p in value.get("PhaseList") or () if isinstance(p, dict)]
+        own = (self.extra.get(int(monster_id)) or {}).get("phases") or []
+        if bars == 1 and len(phases) <= 1 and len(own) > 1:  # Hakushin has no bars for it; the game's files do
+            bars, phases = len(own), list(own)
         return {"hp": int(hp + 0.5) if hp > 0 else None, "bars": max(1, bars), "phases": phases or [1.0]}
+
+    def innate(self, monster_id: int) -> dict:
+        """The Voracity that is the monster's own (see hsr_gamedata.gluttony), or {}."""
+        own = self.extra.get(int(monster_id)) or {}
+        return {k: own[k] for k in ("voracity", "corrosion", "innate") if k in own} if own.get("innate") else {}
 
 
 # Finding a floor's stages ----------------------------------------------------------------------------------------
@@ -210,12 +231,14 @@ def _lineup(wave: dict) -> list[int]:
     return [int(wave[k]) for k in sorted(wave, key=lambda k: int(re.sub(r"\D", "", k) or 0)) if wave[k]]
 
 
-def shown_ids(stage: dict) -> list[int]:
-    """The enemies a node shows: its last wave's, each kind once, in the order they stand."""
+def shown_ids(stage: dict, names: dict | None = None) -> list[int]:
+    """The enemies a node shows: its last wave's, each kind once, its boss first, then its elites, then the rest, each
+    in the order they stand (Anomaly Arbitration's Knight I has the elite "Shell of Faded Rage" before Sam)."""
     waves = [w for w in stage.get("monster_list") or () if isinstance(w, dict) and w]
     if not waves:
         return []
-    return list(dict.fromkeys(_lineup(waves[-1])))[:MAX_SHOWN]
+    ids = list(dict.fromkeys(_lineup(waves[-1])))
+    return sorted(ids, key=lambda m: RANK_ORDER[rank(m, names or {})])[:MAX_SHOWN]
 
 
 def stage_waves(stage: dict, waves: list[dict], names: dict, tables: Tables) -> list[dict]:
@@ -249,12 +272,12 @@ def stage_waves(stage: dict, waves: list[dict], names: dict, tables: Tables) -> 
                 continue
             worked = tables.hp(mid, stage, wave) or {}
             phases = worked.get("phases") or [1.0]
-            foes.append({"id": mid, "name": clean(info.get("en")), "rank": RANKS.get(info.get("rank"), ""),
+            foes.append({"id": mid, "name": clean(info.get("en")), "rank": rank(mid, names),
                          "icon": icon_url(info.get("icon")), "count": on.count(mid), "level": int(_num(stage.get("level"))),
                          "hp": worked.get("hp"), "bars": worked.get("bars", 1),
                          "phases": phases if len(phases) > 1 and len(set(phases)) > 1 else [],
                          "summon": mid in summons and mid not in on + pool}
-                        | (voracity(mid, stage) or voracity(base_id(mid), stage)))
+                        | (voracity(mid, stage) or voracity(base_id(mid), stage) or tables.innate(mid)))
         if foes:
             out.append({"enemies": foes, "endless": len(pool) > len(on)})
     return out
@@ -269,8 +292,8 @@ def floor_waves(mode: str, season: Any, names: dict, tables: Tables, floor_id: s
 
 
 def enemy(monster_id: int, stage: dict, waves: list[dict], names: dict, tables: Tables) -> dict:
-    """One enemy as the card shows it: {"id", "name", "level", "hp", "bars", "phases", "art"} (hp None when it can't
-    be worked out). It stands in the stage's last wave, so for a wave-based stage that wave's elite group and HP
+    """One enemy as the card shows it: {"id", "name", "level", "hp", "bars", "phases", "art", "rank"} (hp None when it
+    can't be worked out), with its Voracity: the stage's (see voracity), else its own (Tables.innate). It stands in the stage's last wave, so for a wave-based stage that wave's elite group and HP
     bonus apply."""
     info = names.get(str(base_id(monster_id))) or {}
     count = len([w for w in stage.get("monster_list") or () if w])
@@ -279,8 +302,9 @@ def enemy(monster_id: int, stage: dict, waves: list[dict], names: dict, tables: 
     phases = worked.get("phases") or [1.0]
     out = {"id": monster_id, "name": clean(info.get("en")), "level": int(_num(stage.get("level"))),
            "hp": worked.get("hp"), "bars": worked.get("bars", 1),
-           "phases": phases if len(phases) > 1 and len(set(phases)) > 1 else [], "art": art_url(info.get("icon"))}
-    return out | voracity(monster_id, stage)
+           "phases": phases if len(phases) > 1 and len(set(phases)) > 1 else [], "art": art_url(info.get("icon")),
+           "rank": rank(monster_id, names)}
+    return out | (voracity(monster_id, stage) or tables.innate(monster_id))
 
 
 def voracity(monster_id: int, stage: dict) -> dict:
@@ -342,7 +366,7 @@ def floor_enemies(mode: str, season: Any, names: dict, tables: Tables, floor_id:
                   floor_no: int = 0) -> dict[str, list[dict]]:
     """Node -> its enemies (see stages for the node keys). names: Hakushin's monster.json (names and pictures)."""
     built: dict[int, list[dict]] = {}  # a stage named twice (Anomaly Arbitration: by maze id and by place) shares one list
-    return {node: built.setdefault(id(stage), _tagged([enemy(i, stage, waves, names, tables) for i in shown_ids(stage)], stage))
+    return {node: built.setdefault(id(stage), _tagged([enemy(i, stage, waves, names, tables) for i in shown_ids(stage, names)], stage))
             for node, (stage, waves) in stages(mode, season, floor_id, floor_no).items()}
 
 
@@ -466,6 +490,7 @@ class HsrEnemies:
         self.missed: dict[str, float] = {}  # floor -> when Hakushin last didn't know it (asked again after an hour)
         self.partial: dict[str, dict[str, list[dict]]] = {}  # floors found with an HP missing, until asked again
         self.tables: dict[str, tuple[Tables, dict]] = {}  # version -> its HP tables and monster.json (the last one read)
+        self.extra: dict[int, dict] = {}  # boss variant id -> what the game's own files add (see _own), kept while running
         # past seasons' enemies by slot, "mode/season/floor" -> {slot: [enemy]} ({} when that season had no such floor)
         self.seasons_path = Path(cache_dir) / "hsr_seasons.json"
         try:
@@ -494,6 +519,8 @@ class HsrEnemies:
                 hard, elite, infinite, values, names = await asyncio.gather(*(get(f"hsr/{version}/{n}.json") for n in files))
                 self.tables = {version: (Tables(hard or [], elite or [], infinite or [], values or {}), names or {})}
             tables, names = self.tables[version]
+            tables.extra = self.extra
+            complete = await self._own(session, mode, data, names, floor, floor_no)
             out = floor_enemies(mode, data, names, tables, floor, floor_no)
             waves = floor_waves(mode, data, names, tables, floor, floor_no)
             try:
@@ -502,8 +529,30 @@ class HsrEnemies:
                 out["_history"] = []  # looked back all the way (kept, so it isn't done again)
             except Exception as exc:
                 log.info("No full %s history for %s: %s", mode, season, exc)
-            return out | {"_waves": waves}
+            return out | {"_waves": waves} | ({} if complete else {"_partial": True})
         return {}
+
+    async def _own(self, session, mode: str, data, names: dict, floor: str, floor_no: int) -> bool:
+        """Looks up the floor's bosses in the game's own files (see hsr_gamedata), into self.extra, where the HP and
+        Voracity are worked out from. False when those files couldn't be had (the floor is then asked for again)."""
+        ids = set()
+        for stage, waves in stages(mode, data, floor, floor_no).values():
+            for m in [m for w in stage.get("monster_list") or () if isinstance(w, dict) for m in _lineup(w)] \
+                    + [int(_num(m)) for w in waves for m in w.get("monster_group_id_list") or ()]:
+                if m and rank(m, names) == "boss" and m not in self.extra:
+                    ids.add(m)
+        if not ids:
+            return True
+
+        async def get(path: str):
+            async with session.get(f"{GAME_DATA}/{path}") as resp:
+                return await resp.json(content_type=None) if resp.status == 200 else None
+
+        found = await GameData(get).monsters(sorted(ids))
+        if found is None:
+            return False
+        self.extra.update(found)
+        return True
 
     async def _history(self, get, versions: list[str], mode: str, season: str, data, floor: str, floor_no: int,
                        found: dict[str, list[dict]]) -> None:
@@ -567,6 +616,7 @@ class HsrEnemies:
                 log.info("No %s enemies for %s: %s", mode, key, exc)
                 found = {}
             looked_back = found.pop("_history", None) is not None
+            looked_back = not found.pop("_partial", False) and looked_back  # the game's files not had: ask again
             waves = found.get("_waves") or {}
             shown = [e for n, es in found.items() if n != "_waves" for e in es]
             in_waves = [e for ws in waves.values() for w in ws for e in w.get("enemies") or ()]

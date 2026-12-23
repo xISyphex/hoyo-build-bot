@@ -471,7 +471,7 @@ def _foe(card: Image.Image, foe: Enemy, pic: Image.Image | None, box, elation: I
         draw.text((x + icon.width + 6, vy), value, font=vf, fill=ROSE, anchor="lm")
     if foe.corrosion:  # "VORACITY LV 4" at the top of its screen (also when only its adds are corroded)
         f = h._raj("Bold", 12)
-        label = f"VORACITY LV {foe.corrosion}"
+        label = _vor_label(foe)
         tw = sum(draw.textlength(ch, font=f) + 1.8 for ch in label) - 1.8
         px, py = mid - tw / 2, y0 + 16
         draw.rounded_rectangle((px - 8, py - 10, px + tw + 8, py + 10), radius=4, fill=(14, 6, 12), outline=ROSE_DIM, width=1)
@@ -529,9 +529,9 @@ def _team(card: Image.Image, team: Team, images: dict, box, chips: bool, mode: s
     d = 5
     draw.polygon([(x0 + 18, cy - d), (x0 + 18 + d, cy), (x0 + 18, cy + d), (x0 + 18 - d, cy)], fill=HOLO)
     room = x1 - x0 - 48
-    corrosion = max((e.corrosion for e in team.enemies), default=0) if waves else 0
-    if corrosion:  # the node's Voracity level beside its name (only its adds may carry it: Pure Fiction)
-        _corrosion_tag(card, corrosion, x1 - 14, cy)
+    corroded = max((e for e in team.enemies if e.corrosion), key=lambda e: e.corrosion, default=None) if waves else None
+    if corroded:  # the node's Voracity level beside its name (only its adds may carry it: Pure Fiction)
+        _corrosion_tag(card, _vor_label(corroded), x1 - 14, cy)
         room -= 150
         draw = ImageDraw.Draw(card)
     label, font = team.label.upper(), h._raj("Bold", 19)  # "NODE 1", "STARWARD", "KNIGHT II": the enemies say who
@@ -804,13 +804,13 @@ def _backdrop(card: Image.Image, pic: Image.Image, box, rows_top: float) -> None
 
 
 def _waves(card: Image.Image, team: Team, images: dict, x0: float, x1: float, y: float, wh: int) -> None:
-    """A node's every wave on one screen, its boss faded behind them (the first enemy of its last wave with a
-    picture): "WAVE 1" over a row per kind of enemy (see _wave_row), with "MORE KEEP COMING" on a Pure Fiction wave
+    """A node's every wave on one screen, its boss faded behind them (the boss of its last wave, else its first elite,
+    else its first enemy, with a picture; see _boss_first): "WAVE 1" over a row per kind of enemy (see _wave_row), with "MORE KEEP COMING" on a Pure Fiction wave
     whose adds keep coming. The rows sit at the screen's foot, the boss showing above them."""
     waves = [w for w in team.waves if w.enemies]
     _box(card, (x0, y, x1, y + wh), (2, 16, 26, 200), 90, 10)
     top = y + wh - WAVE_PAD - _rows_h(team)
-    if pic := next((images[e.art] for e in team.enemies if e.art and e.art in images), None):
+    if pic := next((images[e.art] for e in _boss_first(team.enemies) if e.art and e.art in images), None):
         _backdrop(card, pic, (x0 + 1, y + 1, x1 - 1, y + wh - 1), top)
     elation = images.get(ELATION_ICON)
     level = next((e.level for e in team.enemies if e.level), 0)
@@ -837,11 +837,20 @@ def _waves(card: Image.Image, team: Team, images: dict, x0: float, x1: float, y:
         yy += WAVE_GAP
 
 
-def _corrosion_tag(card: Image.Image, level: int, right: float, cy: float) -> None:
+def _boss_first(foes: list[Enemy]) -> list[Enemy]:
+    """The enemies with the boss first, then the elites, then the rest, each kind in its own order."""
+    return sorted(foes, key=lambda e: {"boss": 0, "elite": 1}.get(e.rank, 2))
+
+
+def _vor_label(foe: Enemy) -> str:
+    """ "VORACITY LV 4" for the stage's Voracity Corrosion, "VORACITY" for one that is the enemy's own (no level)."""
+    return "VORACITY" if foe.innate else f"VORACITY LV {foe.corrosion}"
+
+
+def _corrosion_tag(card: Image.Image, label: str, right: float, cy: float) -> None:
     """ "VORACITY LV 4" on a dark tag, its right edge at right."""
     draw = ImageDraw.Draw(card)
     f = h._raj("Bold", 12)
-    label = f"VORACITY LV {level}"
     tw = sum(draw.textlength(ch, font=f) + 1.8 for ch in label) - 1.8
     px = right - 8 - tw
     draw.rounded_rectangle((px - 8, cy - 11, px + tw + 8, cy + 11), radius=4, fill=(14, 6, 12), outline=ROSE_DIM, width=1)

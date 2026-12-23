@@ -54,6 +54,7 @@ class Enemy:
     icon: str | None = None  # and its portrait there
     count: int = 1  # how many stand at the wave's start (0: it only comes in later)
     summon: bool = False  # summoned by the boss (only known for corroded ones, see hsr_enemies.stage_waves)
+    innate: bool = False  # its Voracity is its own, not the stage's (see hsr_gamedata): shown with no level
 
 
 @dataclass
@@ -622,7 +623,7 @@ def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
                      float(e["change"]) if e.get("change") is not None else None,
                      str(e.get("prev_season") or ""), [float(v) for v in e.get("voracity") or () if isinstance(e.get("voracity"), list)],
                      int(e.get("corrosion") or 0), str(e.get("rank") or ""), e.get("icon") or None, int(e.get("count", 1) or 0),
-                     bool(e.get("summon")))
+                     bool(e.get("summon")), bool(e.get("innate")))
 
     waves = found.get("_waves") if isinstance(found.get("_waves"), dict) else {}
     for team in record.teams:
