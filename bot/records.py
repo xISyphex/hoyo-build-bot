@@ -56,6 +56,8 @@ class Enemy:
     summon: bool = False  # summoned by the boss (only known for corroded ones, see hsr_enemies.stage_waves)
     innate: bool = False  # its Voracity is its own, not the stage's (see hsr_gamedata): shown with no level
     prev_version: str = ""  # Star Rail: the version of the season it last came in ("4.4"), when known
+    weak: list[str] = field(default_factory=list)  # ZZZ: the elements it's weak to ("Fire", ...; see zzz_enemies.elements)
+    resist: list[str] = field(default_factory=list)  # and those it resists
 
 
 @dataclass
@@ -613,6 +615,11 @@ def _boss_lookup(rec: Record, season, floor) -> None:
     rec.floor_no = floor_number(getattr(floor, "name", ""))
 
 
+def _elements(value) -> list[str]:
+    """A boss's weaknesses or resistances as the game data's file has them: a list of element names."""
+    return [str(v) for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+
+
 def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
     """Gives each node its enemies from the game data (see hsr_enemies and zzz_enemies), in place of HoYoLAB's
     (picture and name only). A team's key may name several ways to find it, split by "|" (Anomaly Arbitration: the
@@ -624,7 +631,8 @@ def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
                      float(e["change"]) if e.get("change") is not None else None,
                      str(e.get("prev_season") or ""), [float(v) for v in e.get("voracity") or () if isinstance(e.get("voracity"), list)],
                      int(e.get("corrosion") or 0), str(e.get("rank") or ""), e.get("icon") or None, int(e.get("count", 1) or 0),
-                     bool(e.get("summon")), bool(e.get("innate")), str(e.get("prev_version") or ""))
+                     bool(e.get("summon")), bool(e.get("innate")), str(e.get("prev_version") or ""),
+                     _elements(e.get("weak")), _elements(e.get("resist")))
 
     waves = found.get("_waves") if isinstance(found.get("_waves"), dict) else {}
     for team in record.teams:
