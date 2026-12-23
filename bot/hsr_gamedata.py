@@ -1,19 +1,37 @@
-"""What Hakushin leaves out of a Star Rail boss, read from the game's own files (DimbreathBot/TurnBasedGameData), for
-the HP and Voracity hsr_enemies shows.
+"""A Star Rail enemy's HP and Voracity read from the game's own files (DimbreathBot/TurnBasedGameData), the default
+source hsr_enemies works from; Hakushin's copies (static.nanoka.cc) are used for an enemy or a stage these files don't
+have (a season or enemy newer than them) or when they can't be had.
 
-Hakushin's monster files don't always carry a boss's HP bars: the Divine Skull of Indulgence that is Anomaly
-Arbitration's King in "Glee and Gloom" (503501202) has no MaxMonsterPhase or PhaseList there, though the game gives it
-three bars, the last 2.35 times as big. Nor do they show a Voracity that is the boss's own rather than the stage's
-(the stage's is its "invasion", see hsr_enemies.voracity): that King's "Ravenous Primal Desire" puts
-MCommon_Gluttony_Unique on itself, with no invasion on the stage. Both are read here, for the bosses only:
+The tables, kept on disk under CACHE_DIR/hsr_gamedata and fetched again when 12 hours old (the copy on disk is kept
+when a fetch fails):
 
-    ExcelOutput/MonsterConfig.json          the variant: its template, its skills and their overridden params
-    ExcelOutput/MonsterTemplateConfig.json  the template's JsonConfig
-    ExcelOutput/MonsterSkillConfig.json     each skill's trigger key ("PassiveSkill04") and params
+    ExcelOutput/MonsterConfig.json            each variant: its template, HPModifyRatio, own EliteGroup, its skills
+                                              and the params it overrides
+    ExcelOutput/MonsterTemplateConfig.json    each template: HPBase, its JsonConfig
+    ExcelOutput/MonsterSkillConfig.json       each skill's trigger key ("PassiveSkill04") and params
+    ExcelOutput/HardLevelGroup.json           HP by a stage's HardLevelGroup and level
+    ExcelOutput/EliteGroup.json               HP scale by elite group
+    ExcelOutput/InfiniteEliteGroup.json       the same for the waves of Anomaly Arbitration (345+)
+    ExcelOutput/StageInfiniteWaveConfig.json  each Pure Fiction / Anomaly Arbitration wave: its params ([1] is its
+                                              HP bonus) and monster groups
+    ExcelOutput/StageInfiniteMonsterGroup.json  each such group's monsters and elite group
+    ExcelOutput/StageInvasionConfig.json      each stage's Voracity Corrosion: its level (InvasionID) and the
+                                              corroded monsters
+
+The params the corroded monsters are given (MDF_Param1..5) aren't in these files: the stage ability
+ChallengePeakBattle_GluttonyAbility_LV<n> reads them off each monster as the server hands them over, so they are
+Hakushin's invasion.monster_param (the same for every stage of a level).
+
+An enemy's HP bars and the Voracity that is its own come from its JsonConfig and abilities:
+
     Config/ConfigCharacter/Monster/...      the JsonConfig: MaxMonsterPhase, PhaseList, AbilityList, DynamicValues
                                             (a config with a ParentConfigPath takes what it lacks from its parent)
     Config/ConfigAbility/Monster/<name>_Ability.json   the abilities ("Monster_W5_Gluttony_00_Passive01" is in
                                             Monster_W5_Gluttony_00_Ability.json)
+
+Hakushin's monster files don't always carry these: the Divine Skull of Indulgence that is Anomaly Arbitration's King
+in "Glee and Gloom" (503501202) has no MaxMonsterPhase or PhaseList there, though the game gives it three bars, the
+last 2.35 times as big; Asat Pramad on Plight (801503006) has bars of 1 / 1.2 / 1.65 in the game, 1 / 1 / 1.9 there.
 
 A bar's PhaseMaxHPRatio is a number, or a dynamic value: the JsonConfig's DynamicValues names its hash as a skill
 param (TriggerKey, Index), the monster's skill with that trigger key gives ParamList[Index], unless the variant's
@@ -27,20 +45,29 @@ the Elation DMG branch; GlobalModifier_Common_Gluttony.json), so its extra HP is
 1: [0.77, 1, 1, 3, 1].
 
 The game's files name some keys with scrambled words that change from version to version (the overridden skill's id
-and its params), so those are found by their shape.
+and its params, the corroded monster and its params), so those are found by their shape.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import time
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 log = logging.getLogger(__name__)
 
 GAME_DATA = "https://raw.githubusercontent.com/DimbreathBot/TurnBasedGameData/main"
-TABLES = ("ExcelOutput/MonsterConfig.json", "ExcelOutput/MonsterTemplateConfig.json", "ExcelOutput/MonsterSkillConfig.json")
+TABLES = {"monsters": "ExcelOutput/MonsterConfig.json", "templates": "ExcelOutput/MonsterTemplateConfig.json",
+          "skills": "ExcelOutput/MonsterSkillConfig.json", "hard": "ExcelOutput/HardLevelGroup.json",
+          "elite": "ExcelOutput/EliteGroup.json", "infinite": "ExcelOutput/InfiniteEliteGroup.json",
+          "waves": "ExcelOutput/StageInfiniteWaveConfig.json", "groups": "ExcelOutput/StageInfiniteMonsterGroup.json",
+          "invasions": "ExcelOutput/StageInvasionConfig.json"}
+REQUIRED = ("monsters", "templates", "skills", "hard", "elite")  # without these the files aren't used at all
+MAX_AGE = 12 * 3600  # the tables on disk are fetched again when this old
 GLUTTONY = re.compile(r"^MCommon_Gluttony_(Unique|LV(\d))$")
 UNIQUE_LEVEL = 4  # MCommon_Gluttony_Unique works out as Lv 4 does (see above)
 
@@ -145,26 +172,109 @@ def ability_file(name: str) -> str | None:
     return f"Config/ConfigAbility/Monster/{found[1]}_Ability.json" if found else None
 
 
-class GameData:
-    """The game's files, fetched as needed and kept: the three tables once, each config and ability file once."""
+def _int(v) -> int:
+    n = _num(v)
+    return int(n) if n is not None else 0
 
-    def __init__(self, get: Callable[[str], Awaitable[Any]]):
+
+class Excel:
+    """The tables (see TABLES), cut down to what is read."""
+
+    def __init__(self, raw: dict[str, Any]):
+        keep = ("MonsterTemplateID", "EliteGroup", "HPModifyRatio", "SkillList", "OverrideSkillParams")
+        self.monsters = {int(r["MonsterID"]): {k: r.get(k) for k in keep}
+                         for r in _rows(raw.get("monsters")) if "MonsterID" in r}
+        self.templates = {int(r["MonsterTemplateID"]): {"HPBase": _num(r.get("HPBase")), "JsonConfig": r.get("JsonConfig")}
+                          for r in _rows(raw.get("templates")) if "MonsterTemplateID" in r}
+        self.skills = {int(r["SkillID"]): {"SkillTriggerKey": r.get("SkillTriggerKey"), "ParamList": r.get("ParamList")}
+                       for r in _rows(raw.get("skills")) if "SkillID" in r}
+        self.hard = {(_int(r.get("HardLevelGroup")), _int(r.get("Level"))): _num(r.get("HPRatio"))
+                     for r in _rows(raw.get("hard")) if "HardLevelGroup" in r}
+        self.elite = {_int(r.get("EliteGroup")): _num(r.get("HPRatio")) for r in _rows(raw.get("elite")) if "EliteGroup" in r}
+        self.infinite = {_int(r.get("EliteGroup")): _num(r.get("HPRatio"))
+                         for r in _rows(raw.get("infinite")) if "EliteGroup" in r}
+        groups = {_int(r.get("InfiniteMonsterGroupID")): r for r in _rows(raw.get("groups"))}
+        self.waves: dict[int, dict] = {}
+        for r in _rows(raw.get("waves")):
+            listed = [groups[g] for g in map(_int, r.get("MonsterGroupIDList") or ()) if g in groups]
+            self.waves[_int(r.get("InfiniteWaveID"))] = {
+                "param_list": [_num(p) or 0.0 for p in r.get("ParamList") or ()],
+                "elite_group": _int(listed[0].get("EliteGroup")) if listed else None,
+                "monster_group_id_list": [_int(m) for g in listed for m in g.get("MonsterList") or ()]}
+        self.invasions: dict[int, dict] = {}
+        for r in _rows(raw.get("invasions")):
+            # each corroded monster's entry: a whole number (the monster) and a list (its params), keys scrambled
+            listed = [next((v for v in e.values() if isinstance(v, int)), 0) for e in r.get("MonsterInvasionList") or ()
+                      if isinstance(e, dict)]
+            self.invasions[_int(r.get("StageID"))] = {"level": _int(r.get("InvasionID")), "monsters": [m for m in listed if m]}
+
+    def hp_base(self, monster_id: int) -> tuple[float, int] | None:
+        """(HPBase x HPModifyRatio, its own elite group) for this variant; None when the files don't have it."""
+        row = self.monsters.get(int(monster_id))
+        template = self.templates.get(_int((row or {}).get("MonsterTemplateID")))
+        if not row or not template or not template.get("HPBase"):
+            return None
+        ratio = _num(row.get("HPModifyRatio"))
+        return template["HPBase"] * (ratio if ratio is not None else 1.0), _int(row.get("EliteGroup"))
+
+
+class TableStore:
+    """The tables, kept on disk (CACHE_DIR/hsr_gamedata) and in memory, fetched again when MAX_AGE old."""
+
+    def __init__(self, cache_dir: str | Path):
+        self.dir = Path(cache_dir) / "hsr_gamedata"
+        self.excel: Excel | None = None
+        self.loaded = 0.0  # when self.excel was built (time.time())
+        self.lock = asyncio.Lock()
+
+    async def get(self, fetch: Callable[[str], Awaitable[bytes | None]]) -> Excel | None:
+        """The tables (fetch: a path under GAME_DATA -> its bytes, or None); None when they can't be had."""
+        async with self.lock:
+            if self.excel is not None and time.time() - self.loaded < MAX_AGE:
+                return self.excel
+            files = {name: self.dir / path.rsplit("/", 1)[-1] for name, path in TABLES.items()}
+
+            def stale(f: Path) -> bool:
+                try:
+                    return time.time() - f.stat().st_mtime >= MAX_AGE
+                except OSError:
+                    return True
+
+            async def refresh(name: str) -> None:
+                try:
+                    body = await fetch(TABLES[name])
+                    if body:
+                        json.loads(body)  # never keep a broken file
+                        self.dir.mkdir(parents=True, exist_ok=True)
+                        files[name].write_bytes(body)
+                except Exception as exc:  # the copy on disk (if any) stays
+                    log.info("Could not fetch %s: %s", TABLES[name], exc)
+
+            await asyncio.gather(*(refresh(n) for n, f in files.items() if stale(f)))
+            raw = {}
+            for name, f in files.items():
+                try:
+                    raw[name] = json.loads(f.read_bytes())
+                except (OSError, ValueError):
+                    pass
+            if not all(_rows(raw.get(n)) for n in REQUIRED):
+                return self.excel  # an older copy in memory, else None (asked again later)
+            self.excel, self.loaded = Excel(raw), time.time()
+            return self.excel
+
+
+class GameData:
+    """An enemy's HP bars and own Voracity (see above), each config and ability file fetched once."""
+
+    def __init__(self, excel: Excel | None, get: Callable[[str], Awaitable[Any]]):
+        self.excel = excel
         self.get = get  # path under GAME_DATA -> its JSON, or None
-        self.tables: tuple[dict, dict, dict] | None = None
-        self.files: dict[str, Any] = {}
+        self.files: dict[str, asyncio.Future] = {}
 
     async def _file(self, path: str):
-        if path not in self.files:
-            self.files[path] = await self.get(path)
-        return self.files[path]
-
-    async def _tables(self) -> tuple[dict, dict, dict]:
-        if self.tables is None:
-            monsters, templates, skills = await asyncio.gather(*(self.get(p) for p in TABLES))
-            self.tables = ({int(r["MonsterID"]): r for r in _rows(monsters) if "MonsterID" in r},
-                           {int(r["MonsterTemplateID"]): r for r in _rows(templates) if "MonsterTemplateID" in r},
-                           {int(r["SkillID"]): r for r in _rows(skills) if "SkillID" in r})
-        return self.tables
+        if path not in self.files:  # one fetch for those asking at once
+            self.files[path] = asyncio.ensure_future(self.get(path))
+        return await self.files[path]
 
     async def _config(self, path: str, depth: int = 0) -> dict:
         """A JsonConfig, its parents' keys under its own (DynamicValues' floats merged)."""
@@ -181,24 +291,23 @@ class GameData:
     async def monster(self, monster_id: int) -> dict:
         """{"phases": [ratio per bar]} and its own Voracity (see gluttony) for this variant; {} when the game's files
         don't have it."""
-        monsters, templates, skills = await self._tables()
-        row = monsters.get(int(monster_id))
-        template = templates.get(int((row or {}).get("MonsterTemplateID") or 0))
+        excel = self.excel
+        row = excel.monsters.get(int(monster_id)) if excel else None
+        template = excel.templates.get(_int((row or {}).get("MonsterTemplateID"))) if excel else None
         if not row or not template:
             return {}
         ids = [int(s) for s in row.get("SkillList") or () if isinstance(s, int)]
         changed = overrides(row, set(ids))
         by_key: dict[str, list[float]] = {}
         for sid in ids:
-            skill = skills.get(sid) or {}
+            skill = excel.skills.get(sid) or {}
             params = [_num(p) if _num(p) is not None else 0.0 for p in skill.get("ParamList") or ()]
             for i, v in enumerate(changed.get(sid) or ()):
                 if v != -1 and i < len(params):
                     params[i] = v
             if key := skill.get("SkillTriggerKey"):
                 by_key.setdefault(str(key), params)
-        config_path = str(template.get("JsonConfig") or "")
-        config = await self._config(config_path)
+        config = await self._config(str(template.get("JsonConfig") or ""))
         if not config:
             return {}
         mon = Monster(by_key, config)
@@ -214,20 +323,17 @@ class GameData:
     async def monsters(self, ids) -> dict[int, dict] | None:
         """monster() for each of these variants ({} for one the files don't have or that fails); None when the
         tables couldn't be had (to be asked again later)."""
-        try:
-            monsters, templates, _ = await self._tables()
-        except Exception as exc:
-            log.info("No game data tables: %s", exc)
-            monsters = templates = {}
-        if not monsters or not templates:
-            self.tables = None
+        if self.excel is None or not self.excel.monsters:
             return None
-        out = {}
-        for mid in dict.fromkeys(int(i) for i in ids):
-            out[mid] = {}
-            try:
-                if found := await self.monster(mid):
-                    out[mid] = found
-            except Exception as exc:  # a file missing or shaped otherwise: Hakushin's alone
-                log.info("No game data for monster %s: %s", mid, exc)
-        return out
+        gate = asyncio.Semaphore(8)
+
+        async def one(mid: int) -> dict:
+            async with gate:
+                try:
+                    return await self.monster(mid)
+                except Exception as exc:  # a file missing or shaped otherwise: Hakushin's alone
+                    log.info("No game data for monster %s: %s", mid, exc)
+                    return {}
+
+        wanted = list(dict.fromkeys(int(i) for i in ids))
+        return dict(zip(wanted, await asyncio.gather(*map(one, wanted))))
