@@ -1,4 +1,5 @@
 import io
+import json
 import unittest
 
 from PIL import Image
@@ -745,15 +746,20 @@ class HsrEnemiesTest(unittest.TestCase):
                                                 "2": {"elite_group": 57, "param_list": [0.12, 45]}}}]}
         files = {"manifest.json": {"hsr": {"latest": "9.9"}}, "hsr/9.9/en/story/2028.json": season,
                  "hsr/9.9/maze_extra.json": {}, "hsr/9.9/monster.json": self.NAMES}
+        game = _game_tables()
 
         class Resp:
             def __init__(self, data): self.data, self.status = data, 200 if data is not None else 404
             async def __aenter__(self): return self
             async def __aexit__(self, *a): return False
             async def json(self, content_type=None): return self.data
+            async def read(self): return json.dumps(self.data).encode()
 
         class Session:
-            def get(self, url): return Resp(files.get(url.split("static.nanoka.cc/", 1)[-1]))
+            def get(self, url):
+                if url.startswith(E.GAME_DATA):
+                    return Resp(game.get(url[len(E.GAME_DATA) + 1:]))
+                return Resp(files.get(url.split("static.nanoka.cc/", 1)[-1]))
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(E, "Tables", lambda *a: self.TABLES):
             found = asyncio.run(E.HsrEnemies(tmp).enemies(Session(), "pf", "2028", "20274"))
@@ -786,6 +792,370 @@ class HsrEnemiesTest(unittest.TestCase):
         self.assertIn(_change(-8, f)[0], ("(−8.0%)", "(-8.0%)"))
         self.assertEqual(_change(0.04, f), ("(±0%)", DIM))
         self.assertEqual(_change(1234.5, f)[0], "(+1,234.5%)")
+
+    def test_the_version_of_the_season_an_enemy_last_came_in(self):
+        from bot.hsr_enemies import VERSIONS, add_changes, game_version, season_version
+        self.assertEqual(game_version("2026-07-20 04:00:00"), "4.4")
+        self.assertEqual(game_version("2023-04-26"), "1.0")
+        self.assertEqual(game_version("2023-04-25"), "")  # before 1.0
+        self.assertEqual(game_version("2099-01-01"), "")  # past the last version listed
+        self.assertEqual(game_version(""), "")
+        self.assertEqual(season_version("moc", "1030", {"begin": "2026-08-10 04:00:00"}), "4.4")
+        self.assertEqual(season_version("pf", "2020", {}), "")  # no date: not known
+        self.assertEqual(season_version("aa", "8", {"en": "Enwreathed by the World"}), "4.4")  # one a version from 3.6
+        self.assertEqual(season_version("aa", "1", {}), "3.6")
+        self.assertEqual(season_version("aa", str(len(VERSIONS) + 1), {}), "")
+        self.assertEqual(season_version("aa", "x", {}), "")
+        aa = {"K3": [{"id": 5034010, "name": "Illwish Archlotus", "hp": 110, "bars": 2}],
+              "K2": [{"id": 1, "name": "Ape", "hp": 10, "bars": 1}]}
+        add_changes("aa", aa, [("8", "Enwreathed by the World", {"knight": [{"id": 5034010, "hp": 100, "bars": 2}]}),
+                               ("7", "Seven", {"knight": [{"id": 1, "hp": 10, "bars": 1}]})], {"8": "4.4"})
+        self.assertEqual(aa["K3"][0]["prev_version"], "4.4")
+        self.assertEqual(aa["K2"][0]["prev_version"], "")  # not known: left out
+        rec = R.hsr_aa(F.aa())
+        R.set_enemies(rec, aa)
+        self.assertEqual(rec.teams[2].enemies[0].prev_version, "4.4")
+
+    def test_vs_line_cuts_the_name_before_the_version(self):
+        from PIL import ImageDraw
+        from bot import card, card_hsr
+        from bot.records_hsr import _vs_label
+        card.FONTS = card.FONTS or card.Fonts()
+        f = card_hsr._raj("SemiBold", 12)
+        d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+        foe = R.Enemy("Illwish Archlotus", change=137.5, prev_season="Enwreathed by the World", prev_version="4.4")
+        self.assertEqual(_vs_label(d, foe, f, 500), "vs Enwreathed by the World · V4.4")
+        cut = _vs_label(d, foe, f, d.textlength("vs Enwreathed · V4.4", font=f))
+        self.assertTrue(cut.startswith("vs Enwr") and cut.endswith("… · V4.4"), cut)
+        self.assertEqual(_vs_label(d, foe, f, d.textlength("vs V4.4", font=f) + 2), "vs V4.4")
+        self.assertEqual(_vs_label(d, foe, f, 5), "")
+        foe.prev_version = ""
+        self.assertEqual(_vs_label(d, foe, f, 500), "vs Enwreathed by the World")  # no version when it isn't known
+
+
+def _skull_files():
+    """The game's files for Anomaly Arbitration's King in "Glee and Gloom" (Divine Skull of Indulgence, 503501202), cut
+    down to what is read, in their shapes (the scrambled keys as the files have them)."""
+    dyn = lambda h: {"IsDynamic": True, "PostfixExpr": {"OpCodes": "AQAR", "FixedValues": [], "DynamicHashes": [h]}}  # noqa: E731
+    read = lambda key, i: {"ReadInfo": {"Type": "SkillParam", "TriggerKey": key, "Index": i}}  # noqa: E731
+    return {
+        "ExcelOutput/HardLevelGroup.json": [{"HardLevelGroup": 3, "Level": 100, "HPRatio": {"Value": 500}}],
+        "ExcelOutput/EliteGroup.json": [{"EliteGroup": 1, "HPRatio": {"Value": 1}}],
+        "ExcelOutput/MonsterConfig.json": [
+            {"MonsterID": 503501202, "MonsterTemplateID": 5035012, "SkillList": [503501210, 503501215],
+             "HPModifyRatio": {"Value": 0.513889}, "EliteGroup": 1,
+             "OverrideSkillParams": [
+                 {"BOKJJKFCFME": 503501210, "NFNILIEFKHJ": {"Value": -1}, "ANLGHKHLFDE": {"Value": -1},
+                  "PBLPLDJKPEI": [{"Value": -1}, {"Value": 1}, {"Value": -1}, {"Value": -1}, {"Value": 1}]},
+                 {"BOKJJKFCFME": 503501215, "NFNILIEFKHJ": {"Value": -1}, "ANLGHKHLFDE": {"Value": -1},
+                  "PBLPLDJKPEI": [{"Value": -1}] * 6 + [{"Value": 2.35}]}]},
+            {"MonsterID": 3024020, "MonsterTemplateID": 3024020, "SkillList": []}],
+        "ExcelOutput/MonsterTemplateConfig.json": [
+            {"MonsterTemplateID": 5035012, "HPBase": {"Value": 16740},
+             "JsonConfig": "Config/ConfigCharacter/Monster/Monster_W5_Gluttony_02_Config.json"},
+            {"MonsterTemplateID": 3024020, "JsonConfig": "Config/ConfigCharacter/Monster/Monster_W3_Sam_00_Config.json"}],
+        "ExcelOutput/MonsterSkillConfig.json": [
+            {"SkillID": 503501210, "SkillTriggerKey": "PassiveSkill01", "ParamList": [{"Value": v} for v in (0.77, 1.6, 1, 3, 1.6)]},
+            {"SkillID": 503501215, "SkillTriggerKey": "PassiveSkill04",
+             "ParamList": [{"Value": v} for v in (0.35, 0.35, 0.9, 0.98, 0.85, 200, 2.222222, 1, 160)]}],
+        "Config/ConfigCharacter/Monster/Monster_W5_Gluttony_00_Config.json": {
+            "MaxMonsterPhase": 2, "PhaseList": [{"PhaseNum": 1}, {"PhaseNum": 2}],
+            "AbilityList": ["Monster_Common_MuteHitFly", "Monster_W5_Gluttony_00_Passive01"],
+            "DynamicValues": {"Floats": {str(h): read("PassiveSkill01", i) for i, h in
+                                         enumerate((861542194, 52792563, -1229906434, 1966258556, -2031751798))}}},
+        "Config/ConfigCharacter/Monster/Monster_W5_Gluttony_02_Config.json": {
+            "ParentConfigPath": "Config/ConfigCharacter/Monster/Monster_W5_Gluttony_00_Config.json",
+            "MaxMonsterPhase": 3, "PhaseList": [{"PhaseNum": 1}, {"PhaseNum": 2}, {"PhaseNum": 3, "PhaseMaxHPRatio": dyn(-1674112957)}],
+            "DynamicValues": {"Floats": {"-1674112957": read("PassiveSkill04", 6)}}},
+        "Config/ConfigAbility/Monster/Monster_W5_Gluttony_00_Ability.json": {"AbilityList": [
+            {"Name": "Monster_W5_Gluttony_00_Passive01", "OnStart": [
+                {"$type": "RPG.GameCore.AddModifier", "TargetType": {"$type": "RPG.GameCore.TargetAlias", "Alias": "AllEnemy"},
+                 "ModifierName": {"Value": "MCommon_Gluttony_LV1"}, "DynamicValues": {}},  # on others: not its own
+                {"$type": "RPG.GameCore.AddModifier", "TargetType": {"$type": "RPG.GameCore.TargetAlias", "Alias": "Caster"},
+                 "ModifierName": {"Value": "MCommon_Gluttony_Unique"},
+                 "DynamicValues": {f"MDF_Param{i + 1}": dyn(h) for i, h in
+                                   enumerate((861542194, 52792563, -1229906434, 1966258556, -2031751798))}}]},
+            {"Name": "Monster_W5_Gluttony_00_Unused", "OnStart": []}]},
+        "Config/ConfigCharacter/Monster/Monster_W3_Sam_00_Config.json": {"AbilityList": []},
+    }
+
+
+def _excel(files):
+    """The game's tables (hsr_gamedata.Excel) from files in their paths."""
+    from bot.hsr_gamedata import TABLES, Excel
+    return Excel({name: files.get(path) for name, path in TABLES.items()})
+
+
+def _game_tables(**more):
+    """The fewest game tables the lookup takes as had (see hsr_gamedata.REQUIRED), plus more (name: rows)."""
+    from bot.hsr_gamedata import TABLES
+    rows = {"monsters": [{"MonsterID": 1, "MonsterTemplateID": 1}], "templates": [{"MonsterTemplateID": 1}],
+            "skills": [{"SkillID": 1}], "hard": [{"HardLevelGroup": 1, "Level": 1, "HPRatio": {"Value": 1}}],
+            "elite": [{"EliteGroup": 1, "HPRatio": {"Value": 1}}]} | more
+    return {TABLES[name]: r for name, r in rows.items()}
+
+
+class HsrGameDataTest(unittest.TestCase):
+    """What Hakushin leaves out of a boss, from the game's own files (hsr_gamedata), and the boss of a node."""
+
+    def lookup(self, files, ids):
+        import asyncio
+        from bot.hsr_gamedata import GameData
+
+        async def get(path):
+            return files.get(path)
+        return asyncio.run(GameData(_excel(files), get).monsters(ids))
+
+    def test_the_kings_bars_and_own_voracity(self):
+        found = self.lookup(_skull_files(), [503501202, 3024020, 1234567])
+        self.assertEqual(found[503501202], {"phases": [1.0, 1.0, 2.35], "voracity": [0.77, 1.0, 1.0, 3.0, 1.0],
+                                            "corrosion": 4, "innate": True})
+        self.assertEqual(found[3024020], {"phases": [1.0]})  # one bar, no Voracity of its own
+        self.assertEqual(found[1234567], {})  # not in the files
+        self.assertIsNone(self.lookup({}, [503501202]))  # the files not had: asked again later
+
+    def test_shapes(self):
+        from bot.hsr_gamedata import ability_file, overrides
+        self.assertEqual(ability_file("Monster_W5_Gluttony_00_Passive01"),
+                         "Config/ConfigAbility/Monster/Monster_W5_Gluttony_00_Ability.json")
+        self.assertIsNone(ability_file("Monster_Common_PassiveSkill_StanceBreak_Action"))
+        # the scrambled keys found by their shape, whatever they're called
+        self.assertEqual(overrides({"OverrideSkillParams": [{"X": 7, "Y": {"Value": -1}, "Z": [{"Value": -1}, {"Value": 2}]}]}, {7}),
+                         {7: [-1.0, 2.0]})
+
+    def test_the_king_on_the_card(self):
+        """Glee and Gloom's King: 25,851,235 a bar (16740 x 0.513889 x the wave's elite group x HardLevelGroup 3 Lv 100),
+        three bars, the last 2.35 times as big, and its own Voracity worked out as Lv 4."""
+        from bot.hsr_enemies import Tables, floor_enemies, floor_waves
+        from bot.records_hsr import _hp, _voracity, _vor_label
+        tables = Tables([{"HardLevelGroup": 3, "Level": 100, "HPRatio": 500.0}], [],
+                        [{"EliteGroup": 369, "HPRatio": 6.0}],
+                        {"5035012": _value(16740, (5035012, 1, 1), (503501202, 0.513889, 1))})
+        names = {"5035012": {"en": "Divine Skull of Indulgence", "rank": "BigBoss",
+                             "icon": "SpriteOutput/MonsterFigure/Monster_5035010.png"}}
+        season = {"boss_level": {"id": 1204, "event_id_list": [_stage(100, 3, None, [503501202])],
+                                 "infinite_list": {"1": {"elite_group": 369, "param_list": []}}}}
+        plain = floor_enemies("aa", season, names, tables)["KING"][0]
+        self.assertEqual((plain["bars"], plain["phases"]), (1, []))  # Hakushin alone: one bar
+        self.assertNotIn("voracity", plain)
+        tables.extra = self.lookup(_skull_files(), [503501202])
+        king = floor_enemies("aa", season, names, tables)["KING"][0]
+        hp = round(16740 * 0.513889 * 6 * 500)
+        self.assertEqual((king["hp"], king["bars"], king["phases"]), (hp, 3, [1.0, 1.0, 2.35]))
+        self.assertEqual((king["voracity"], king["corrosion"], king["innate"]), ([0.77, 1.0, 1.0, 3.0, 1.0], 4, True))
+        row = floor_waves("aa", season, names, tables)["KING"][0]["enemies"][0]
+        self.assertEqual((row["phases"], row["corrosion"], row["innate"]), ([1.0, 1.0, 2.35], 4, True))
+        rec = R.hsr_aa(F.aa())
+        rec.teams[3].key = "1204|KING"
+        R.set_enemies(rec, {"KING": [king], "_waves": {"KING": [{"enemies": [row]}]}})
+        foe = rec.teams[3].enemies[0]
+        self.assertTrue(foe.innate and rec.teams[3].waves[0].enemies[0].innate)
+        self.assertEqual(_vor_label(foe), "VORACITY")
+        self.assertEqual(_vor_label(R.Enemy("a", corrosion=3)), "VORACITY LV 3")
+        real = R.Enemy("Divine Skull of Indulgence", hp=25851235, bars=3, phases=[1, 1, 2.35],
+                       voracity=[0.77, 1, 1, 3, 1], corrosion=4, innate=True)
+        self.assertEqual(_hp(real), "25,851,235 / 25,851,235 / 60,750,402")
+        # last bar 60,750,402: Elation 1 - 4^-2 = 93.75% suppressed / 3 = 31.25%; other 1 - 2^-3 = 87.5% / 1
+        self.assertEqual(_voracity(real), ["+18,984,501 (31.25%)", "+53,156,602 (87.5%)"])
+
+    def test_the_games_bars_come_first(self):
+        """Asat Pramad on Plight: 1 / 1.2 / 1.65 in the game's files, 1 / 1 / 1.9 on Hakushin."""
+        from bot.hsr_enemies import Tables
+        tables = Tables([], [], [], {"8015030": _value(1000, (801503006, 1, 1), bars=3, phases=[1, 1, 1.9])})
+        self.assertEqual(tables.hp(801503006, _stage(1, 1, None))["phases"], [1, 1, 1.9])  # the game's not had
+        tables.extra = {801503006: {"phases": [1.0, 1.2, 1.65]}}
+        self.assertEqual(tables.hp(801503006, _stage(1, 1, None))["phases"], [1.0, 1.2, 1.65])
+        tables.extra = {801503006: {}}  # not in the game's files: Hakushin's
+        self.assertEqual(tables.hp(801503006, _stage(1, 1, None))["bars"], 3)
+
+    def test_the_boss_of_the_last_wave_comes_first(self):
+        """Knight I of Glee and Gloom: the elite "Shell of Faded Rage" stands before Sam in the last wave; Sam is the
+        node's boss, first among its enemies and behind its waves."""
+        from bot.hsr_enemies import Tables, floor_enemies, shown_ids
+        from bot.records_hsr import _boss_first
+        names = {"2013010": {"en": "Aurumaton Gatekeeper", "rank": "Elite"},
+                 "3013010": {"en": 'Memory Zone Meme "Shell of Faded Rage"', "rank": "Elite"},
+                 "3024020": {"en": "Stellaron Hunter: Sam", "rank": "LittleBoss"},
+                 "1000": {"en": "Add"}, "1001": {"en": "Add Two"}}
+        stage = _stage(95, 3, None, [2013010, 3013010], [3013010, 3024020])
+        self.assertEqual(shown_ids(stage, names), [3024020, 3013010])
+        self.assertEqual(shown_ids(_stage(95, 3, None, [1000, 3013010, 1001, 2013010]), names), [3013010, 2013010, 1000])
+        self.assertEqual(shown_ids(_stage(95, 3, None, [1001, 1000]), names), [1001, 1000])  # no boss or elite: as they stand
+        tables = Tables([], [], [], {})
+        found = floor_enemies("aa", {"pre_level": [{"id": 1201, "event_id_list": [stage]}]}, names, tables)["K1"]
+        self.assertEqual([(e["name"], e["rank"]) for e in found],
+                         [("Stellaron Hunter: Sam", "boss"), ('Memory Zone Meme "Shell of Faded Rage"', "elite")])
+        foes = [R.Enemy("add"), R.Enemy("elite", rank="elite"), R.Enemy("boss", rank="boss"), R.Enemy("elite 2", rank="elite")]
+        self.assertEqual([e.name for e in _boss_first(foes)], ["boss", "elite", "elite 2", "add"])
+
+    def test_bosses_looked_up_once_and_asked_again_without_the_files(self):
+        """The floor's bosses are looked up in the game's files; without them the floor isn't kept, so it's asked for
+        again (with them it is)."""
+        import asyncio
+        import tempfile
+        from unittest import mock
+        from bot import hsr_enemies as E
+        tables = E.Tables([{"HardLevelGroup": 3, "Level": 100, "HPRatio": 500.0}], [], [],
+                          {"5035012": _value(16740, (503501202, 0.513889, 1))})
+        names = {"5035012": {"en": "Divine Skull of Indulgence", "rank": "BigBoss"}}
+        season = {"boss_level": {"id": 1204, "event_id_list": [_stage(100, 3, None, [503501202])]}}
+        hakushin = {"manifest.json": {"hsr": {"latest": "9.9"}}, "hsr/9.9/en/peak/12.json": season,
+                    "hsr/9.9/maze_peak.json": {}, "hsr/9.9/monster.json": names}
+        game = _skull_files()
+        asked = []
+
+        class Resp:
+            def __init__(self, data): self.data, self.status = data, 200 if data is not None else 404
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def json(self, content_type=None): return self.data
+            async def read(self): return json.dumps(self.data).encode()
+
+        class Session:
+            def __init__(self, with_game): self.with_game = with_game
+
+            def get(self, url):
+                if url.startswith(E.GAME_DATA):
+                    asked.append(url)
+                    return Resp(game.get(url[len(E.GAME_DATA) + 1:]) if self.with_game else None)
+                return Resp(hakushin.get(url.split("static.nanoka.cc/", 1)[-1]))
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(E, "Tables", lambda *a: tables):
+            lookup = E.HsrEnemies(tmp)
+            found = asyncio.run(lookup.enemies(Session(False), "aa", "12"))
+            self.assertEqual(found["KING"][0]["bars"], 1)  # Hakushin's alone for now
+            self.assertNotIn("aa/12", lookup.known)  # not kept: asked again
+            lookup.missed.clear()
+            found = asyncio.run(lookup.enemies(Session(True), "aa", "12"))
+            self.assertEqual((found["KING"][0]["bars"], found["KING"][0]["innate"]), (3, True))
+            self.assertIn("aa/12", lookup.known)
+            n = len(asked)
+            self.assertEqual(asyncio.run(E.HsrEnemies(tmp).enemies(Session(True), "aa", "12")), found)  # kept on disk
+            self.assertEqual(len(asked), n)
+
+
+class HsrGameFilesFirstTest(unittest.TestCase):
+    """The game's own files are where HP, bars and Voracity come from first; Hakushin's fill what they lack."""
+
+    def tables(self, **game):
+        from bot.hsr_enemies import Tables
+        tables = Tables([{"HardLevelGroup": 3, "Level": 95, "HPRatio": 375.438496}], [{"EliteGroup": 167, "HPRatio": 7.4}],
+                        [{"EliteGroup": 369, "HPRatio": 6.0}],
+                        {"4014020": _value(5580, (4014020, 1, 1)), "9000001": _value(100, (9000001, 1, 1))})
+        tables.game = _excel(_game_tables(
+            monsters=[{"MonsterID": 4014020, "MonsterTemplateID": 4014020, "HPModifyRatio": {"Value": 1}, "EliteGroup": 1},
+                      {"MonsterID": 401402001, "MonsterTemplateID": 4014020, "HPModifyRatio": {"Value": 2}, "EliteGroup": 1}],
+            templates=[{"MonsterTemplateID": 4014020, "HPBase": {"Value": 5580}}],
+            hard=[{"HardLevelGroup": 3, "Level": 95, "HPRatio": {"Value": 375.4385}},
+                  {"HardLevelGroup": 3, "Level": 96, "HPRatio": {"Value": 400}}],
+            elite=[{"EliteGroup": 167, "HPRatio": {"Value": 7.4}}, {"EliteGroup": 168, "HPRatio": {"Value": 2}}],
+            **game))
+        return tables
+
+    def test_hp_from_the_games_tables_in_hakushins_digits(self):
+        """MoC XII's Giver: 5580 x 7.4 x 375.438496 = 15,502,606 (the game's 375.4385 would make it ...607)."""
+        from bot.hsr_enemies import finer
+        tables = self.tables()
+        self.assertEqual(tables.hp(4014020, _stage(95, 3, 167))["hp"], 15502606)
+        self.assertEqual(finer(375.4385, 375.438496), 375.438496)
+        self.assertEqual(finer(400.0, 375.438496), 400.0)  # not the same number: the game's
+        self.assertEqual((finer(None, 2.0), finer(2.0, None)), (2.0, 2.0))
+        # what only the game's files have: a variant, a level, an elite group
+        self.assertEqual(tables.hp(401402001, _stage(96, 3, 168))["hp"], 5580 * 2 * 2 * 400)
+        # an enemy they don't have: Hakushin's alone
+        self.assertEqual(tables.hp(9000001, _stage(95, 3, 167))["hp"], round(100 * 7.4 * 375.438496))
+        self.assertIsNone(tables.hp(9999999, _stage(95, 3, 167)))
+
+    def test_waves_from_the_games_files(self):
+        """A wave's HP bonus and elite group are the game's (StageInfiniteWaveConfig, StageInfiniteMonsterGroup)."""
+        tables = self.tables(
+            waves=[{"InfiniteWaveID": 7001, "MonsterGroupIDList": [7001], "ParamList": [{"Value": 0}, {"Value": 2}]}],
+            groups=[{"InfiniteMonsterGroupID": 7001, "MonsterList": [4014020, 4014020], "EliteGroup": 168}])
+        wave = {"infinite_wave_id": 7001, "elite_group": 167, "param_list": [0, 1]}
+        self.assertEqual(tables.wave(wave) | {}, {"infinite_wave_id": 7001, "elite_group": 168, "param_list": [0.0, 2.0],
+                                                   "monster_group_id_list": [4014020, 4014020]})
+        self.assertEqual(tables.hp(4014020, _stage(96, 3, None), wave)["hp"], 5580 * 2 * 400 * 3)
+        other = {"infinite_wave_id": 7002, "elite_group": 167, "param_list": [0, 1]}  # not in the files: Hakushin's
+        self.assertEqual(tables.wave(other), other)
+
+    def test_voracity_from_the_stage_invasion_table(self):
+        from bot.hsr_enemies import voracity
+        lv3 = [0.6, 0.8, 1, 3, 1.44]
+        hakushin = {"level": 3, "monster_param": lv3, "monster_list": [{"monster_id": 2034010}]}
+        tables = self.tables(invasions=[{"StageID": 30511021, "InvasionID": 3, "MonsterInvasionList": [
+            {"DBLDCKODNEN": 4014020, "LMEBOHHDIAG": []}, {"DBLDCKODNEN": 2034010, "LMEBOHHDIAG": [0, 1]}]},
+            {"StageID": 30511022, "InvasionID": 4, "MonsterInvasionList": [{"XX": 4014020, "YY": []}]}])
+        stage = dict(_stage(95, 3, 167, [4014020]), stage_id=30511021, invasion=hakushin)
+        self.assertEqual(voracity(4014020, stage, tables), {"voracity": lv3, "corrosion": 3})  # the game's list
+        self.assertEqual(voracity(4014020, stage), {})  # Hakushin's alone doesn't list it
+        # another level than Hakushin's: its params aren't known, the level is shown
+        self.assertEqual(voracity(4014020, dict(stage, stage_id=30511022), tables), {"corrosion": 4})
+        # a stage the game's files don't list: Hakushin's
+        self.assertEqual(voracity(2034010, dict(stage, stage_id=1), tables), {"voracity": lv3, "corrosion": 3})
+        self.assertEqual(voracity(4014020, dict(stage, stage_id=1), tables), {})
+
+    def test_tables_kept_on_disk(self):
+        """Fetched once and kept under CACHE_DIR; a failed fetch keeps the copy on disk; a broken file isn't kept."""
+        import asyncio
+        import os
+        import tempfile
+        import time
+        from pathlib import Path
+        from bot.hsr_gamedata import MAX_AGE, TABLES, TableStore
+        files = {path: json.dumps(rows).encode()
+                 for path, rows in _game_tables(infinite=[], waves=[], groups=[], invasions=[]).items()}
+        asked = []
+
+        async def fetch(path):
+            asked.append(path)
+            return files.get(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            excel = asyncio.run(TableStore(tmp).get(fetch))
+            self.assertEqual(list(excel.monsters), [1])
+            self.assertEqual(len(asked), len(TABLES))
+            self.assertTrue((Path(tmp) / "hsr_gamedata" / "MonsterConfig.json").exists())
+            asked.clear()
+            self.assertIsNotNone(asyncio.run(TableStore(tmp).get(fetch)))  # fresh on disk: nothing fetched
+            self.assertEqual(asked, [])
+            old = time.time() - MAX_AGE - 60
+            for f in (Path(tmp) / "hsr_gamedata").iterdir():
+                os.utime(f, (old, old))
+            files = {path: b"not json" for path in files}
+            self.assertEqual(list(asyncio.run(TableStore(tmp).get(fetch)).monsters), [1])  # broken: the old copy kept
+            self.assertEqual(len(asked), len(TABLES))
+        with tempfile.TemporaryDirectory() as tmp:
+            async def nothing(path):
+                return None
+            self.assertIsNone(asyncio.run(TableStore(tmp).get(nothing)))
+
+    def test_every_enemy_looked_up_in_the_games_files(self):
+        """Not only the bosses: every enemy of the floor (and the stage's corroded summons) gets its bars from the
+        game's files."""
+        import asyncio
+        import tempfile
+        from bot import hsr_enemies as E
+        game = _game_tables(monsters=[{"MonsterID": 2034010, "MonsterTemplateID": 2034010}],
+                            templates=[{"MonsterTemplateID": 2034010, "JsonConfig": "Config/x.json"}])
+        game["Config/x.json"] = {"MaxMonsterPhase": 2, "PhaseList": [{}, {"PhaseMaxHPRatio": {"Value": 1.5}}]}
+
+        class Resp:
+            def __init__(self, data): self.data, self.status = data, 200 if data is not None else 404
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def json(self, content_type=None): return self.data
+            async def read(self): return json.dumps(self.data).encode()
+
+        class Session:
+            def get(self, url): return Resp(game.get(url[len(E.GAME_DATA) + 1:]))
+
+        season = [{"id": 1, "event_id_list1": [_stage(90, 1, None, [2034010, 1002010])]}]
+        tables = E.Tables([], [], [], {})
+        with tempfile.TemporaryDirectory() as tmp:
+            lookup = E.HsrEnemies(tmp)
+            self.assertTrue(asyncio.run(lookup._own(Session(), "moc", season, tables, "", 1)))
+        self.assertEqual(tables.extra, {2034010: {"phases": [1.0, 1.5]}, 1002010: {}})
+        self.assertIsNotNone(tables.game)
 
 
 class HsrDrawTest(unittest.TestCase):

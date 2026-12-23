@@ -54,6 +54,8 @@ class Enemy:
     icon: str | None = None  # and its portrait there
     count: int = 1  # how many stand at the wave's start (0: it only comes in later)
     summon: bool = False  # summoned by the boss (only known for corroded ones, see hsr_enemies.stage_waves)
+    innate: bool = False  # its Voracity is its own, not the stage's (see hsr_gamedata): shown with no level
+    prev_version: str = ""  # Star Rail: the version of the season it last came in ("4.4"), when known
 
 
 @dataclass
@@ -622,7 +624,7 @@ def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
                      float(e["change"]) if e.get("change") is not None else None,
                      str(e.get("prev_season") or ""), [float(v) for v in e.get("voracity") or () if isinstance(e.get("voracity"), list)],
                      int(e.get("corrosion") or 0), str(e.get("rank") or ""), e.get("icon") or None, int(e.get("count", 1) or 0),
-                     bool(e.get("summon")))
+                     bool(e.get("summon")), bool(e.get("innate")), str(e.get("prev_version") or ""))
 
     waves = found.get("_waves") if isinstance(found.get("_waves"), dict) else {}
     for team in record.teams:
@@ -637,7 +639,7 @@ def set_enemies(record: Record, found: dict[str, list[dict]]) -> None:
                                int(w.get("waves") or 0)) for w in shown if isinstance(w, dict)]
             for foe in (f for w in team.waves for f in w.enemies):  # the boss's HP change, now shown in its row
                 if seen := next((e for e in team.enemies if e.change is not None and (e.name, e.hp) == (foe.name, foe.hp)), None):
-                    foe.change, foe.prev_season = seen.change, seen.prev_season
+                    foe.change, foe.prev_season, foe.prev_version = seen.change, seen.prev_season, seen.prev_version
 
 
 def _da_team(c, label: str, place: str) -> Team:

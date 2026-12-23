@@ -1,7 +1,9 @@
 """The enemies of each Star Rail endgame node, with their level and HP, for the /hsr-moc, /hsr-pf, /hsr-apoc and
 /hsr-aa cards.
 
-They come from Hakushin's game data (the data behind hsr.nanoka.cc/maze). Each mode has a file per season:
+The seasons and their stages come from Hakushin's game data (the data behind hsr.nanoka.cc/maze); each enemy's HP
+from the game's own files first (DimbreathBot/TurnBasedGameData, see hsr_gamedata), Hakushin's for an enemy, a group
+or a stage those don't have. Each mode has a file per season on Hakushin:
 
     Memory of Chaos       hsr/<version>/en/maze/<schedule>.json    a list of floors (by maze id), Starward the last
     Pure Fiction          hsr/<version>/en/story/<schedule>.json   the same under "level"
@@ -10,8 +12,28 @@ They come from Hakushin's game data (the data behind hsr.nanoka.cc/maze). Each m
                                                                    and "boss_config" (the King on Plight)
 
 A floor's two halves are its "event_id_list1" / "event_id_list2" (the Starward floor has one "event_id_list"), each a
-stage: its level, its HP growth curve ("hard_level_group"), an HP scale ("elite_group"; Pure Fiction and Anomaly
-Arbitration put it on each wave under "infinite_list") and its waves of monster ids ("monster_list").
+stage (the game's StageConfig row as it is, which is too big a file to fetch for these few): its id, its level, its
+HP growth curve ("hard_level_group"), an HP scale ("elite_group"; Pure Fiction and Anomaly Arbitration put it on each
+wave under "infinite_list", the game's StageInfiniteWaveConfig and StageInfiniteMonsterGroup) and its waves of monster
+ids ("monster_list"). An enemy's HP is worked out as the game does it, and as hsr.nanoka.cc does (its function in
+_app/immutable/chunks/BEQWqNLk.js, checked against its pages):
+
+    HPBase × HPModifyRatio × EliteGroup.HPRatio × HardLevelGroup[stage group, stage level].HPRatio
+           × (1 + the wave's param_list[1])          Pure Fiction / Anomaly Arbitration waves ("infinite_list")
+    rounded to the nearest whole number
+
+from MonsterTemplateConfig (HPBase) and MonsterConfig (the variant's HPModifyRatio: the stage names variants like
+501402404, of template 5014024), HardLevelGroup, EliteGroup and InfiniteEliteGroup (Anomaly Arbitration's 345+), else
+Hakushin's monstervalue.json (a variant not listed takes the first), HardLevelGroup.json, EliteGroup.json and
+InfiniteEliteGroup.json. A number both have is the same in both (2026-12: every HPBase, HPModifyRatio and HP ratio),
+but the game's files write it to 7 significant digits, so Hakushin's finer digits are kept (see finer). The elite
+group is the stage's, or for a wave-based stage the last wave's; one in no table falls back to the variant's own
+group, then to ×1. Pure Fiction's param_list[1] is the HPAddedRatio its wave ability
+(FantasticStory_Wave_Ability_0001) gives every enemy of the wave. An enemy with several HP bars (its JsonConfig's
+MaxMonsterPhase, else Hakushin's) shows its HP per bar and the bar count, like the site ("HP 6,241,196 x 2"); bars of
+different size (PhaseList's PhaseMaxHPRatio) are each shown. The same files tell of a Voracity that is the enemy's
+own (Anomaly Arbitration's Divine Skull of Indulgence: three bars and "Ravenous Primal Desire", with no Voracity on
+the stage); the stage's is its StageInvasionConfig row (see Tables.invasion).
 
 A node shows the enemies of its last wave (the boss wave), each kind once, on big panels, and under them every wave
 with all its enemies (see stage_waves). An enemy's HP is worked out exactly as
@@ -27,7 +49,12 @@ or for a wave-based stage the last wave's (EliteGroup.json, then InfiniteEliteGr
 Arbitration's 345+); one in neither table falls back to the variant's own group, then to ×1. Pure Fiction's
 param_list[1] is the HPAddedRatio its wave ability (FantasticStory_Wave_Ability_0001) gives every enemy of the wave.
 A boss with several HP bars (MaxMonsterPhase) shows its HP per bar and the bar count, like the site ("HP 6,241,196
-x 2"); bars of different size (PhaseList's PhaseMaxHPRatio) are each shown.
+x 2"); bars of different size (PhaseList's PhaseMaxHPRatio) are each shown. A boss Hakushin gives no bars is looked up
+in the game's own files (hsr_gamedata), which also tell of a Voracity that is the boss's own (Anomaly Arbitration's
+Divine Skull of Indulgence: three bars and "Ravenous Primal Desire", with no Voracity on the stage).
+
+A node's boss is the boss of its last wave (whatever its place in the line), else that wave's first elite, else its
+first enemy: it comes first among the shown enemies, and its figure is the one behind the wave rows.
 
 The data version is the site's default (the manifest's latest), then the live one.
 
@@ -37,6 +64,7 @@ A season's enemies never change, so each floor's are kept in hsr_enemies.json on
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import re
@@ -45,6 +73,7 @@ from pathlib import Path
 from typing import Any
 
 from .effective import HAKUSHIN
+from .hsr_gamedata import GAME_DATA, GameData, TableStore
 from .zzz_enemies import running, season_info
 
 log = logging.getLogger(__name__)
@@ -54,8 +83,30 @@ PATHS = {"moc": "en/maze/{season}.json", "pf": "en/story/{season}.json", "apoc":
 INDEXES = {"moc": "maze.json", "pf": "maze_extra.json", "apoc": "maze_boss.json", "aa": "maze_peak.json"}  # seasons
 ELATION_ICON = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/path/Elation.png"  # the path's mark
 MAX_SHOWN = 3  # enemies per node, at most
-CACHE_VERSION = 10  # 10: each node's waves with all their enemies, under "_waves"
+CACHE_VERSION = 13  # 13: the version of the season an enemy last came in; 12: the game's own files first
+# Each Star Rail version and the day it came out (the Asia servers' date, UTC+8): the version of the season an enemy
+# last came in is the one live on that season's first day. Add a line here for each new version. A date after the
+# last one counts as that version for VERSION_SPAN days at most.
+VERSIONS = (("1.0", "2023-04-26"), ("1.1", "2023-06-07"), ("1.2", "2023-07-19"), ("1.3", "2023-08-30"),
+            ("1.4", "2023-10-11"), ("1.5", "2023-11-15"), ("1.6", "2023-12-27"), ("2.0", "2024-02-06"),
+            ("2.1", "2024-03-27"), ("2.2", "2024-05-08"), ("2.3", "2024-06-19"), ("2.4", "2024-07-31"),
+            ("2.5", "2024-09-10"), ("2.6", "2024-10-23"), ("2.7", "2024-12-04"), ("3.0", "2025-01-15"),
+            ("3.1", "2025-02-26"), ("3.2", "2025-04-09"), ("3.3", "2025-05-21"), ("3.4", "2025-07-02"),
+            ("3.5", "2025-08-13"), ("3.6", "2025-09-24"), ("3.7", "2025-11-05"), ("3.8", "2025-12-17"),
+            ("4.0", "2026-02-13"), ("4.1", "2026-03-25"), ("4.2", "2026-04-22"), ("4.3", "2026-06-01"),
+            ("4.4", "2026-07-15"), ("4.5", "2026-08-26"), ("4.6", "2026-09-28"), ("4.7", "2026-11-11"),
+            ("4.8", "2026-12-23"))
+VERSION_SPAN = 63  # a version runs six weeks, eight at most
+# Anomaly Arbitration's season list has no dates: it came in 3.6 and has had one season a version since, each from
+# the version's first day to the next's ("Enwreathed by the World", season 8, is 4.4's)
+AA_FIRST = "3.6"
 RANKS = {"BigBoss": "boss", "LittleBoss": "boss", "Elite": "elite"}  # monster.json's rank; the rest are adds
+RANK_ORDER = {"boss": 0, "elite": 1, "": 2}
+
+
+def rank(monster_id, names: dict) -> str:
+    """"boss", "elite" or "" (an add), from monster.json."""
+    return RANKS.get((names.get(str(base_id(monster_id))) or {}).get("rank"), "")
 
 
 def base_id(monster_id) -> int:
@@ -95,8 +146,20 @@ def _num(v, default: float = 0.0) -> float:
     return n if n == n else default
 
 
+def finer(game: float | None, hakushin: float | None) -> float | None:
+    """The game's number, in Hakushin's finer digits when it is the same number: the game's files write a ratio to 7
+    significant digits (HardLevelGroup 3 Lv 95's HPRatio 375.4385, Hakushin's 375.438496), which can put the HP 1 to
+    3 off what the game shows."""
+    if game is None or hakushin is None:
+        return game if game is not None else hakushin
+    return hakushin if abs(game - hakushin) <= 1e-6 * max(abs(game), 1.0) else game
+
+
 class Tables:
-    """Hakushin's HardLevelGroup.json, EliteGroup.json, InfiniteEliteGroup.json and monstervalue.json."""
+    """What an enemy's HP is worked out from: the game's own tables (game, see hsr_gamedata.Excel) first, then
+    Hakushin's HardLevelGroup.json, EliteGroup.json, InfiniteEliteGroup.json and monstervalue.json for what those
+    don't have (each factor on its own: an enemy the game's files lack, a group they lack). A number both have and
+    agree on is taken in Hakushin's finer digits (see finer)."""
 
     def __init__(self, hard_levels: list[dict], elite_groups: list[dict], infinite_groups: list[dict] = (),
                  values: dict | None = None):
@@ -105,36 +168,92 @@ class Tables:
         self.elite = {int(r["EliteGroup"]): r for r in elite_groups or () if isinstance(r, dict) and "EliteGroup" in r}
         self.infinite = {int(r["EliteGroup"]): r for r in infinite_groups or () if isinstance(r, dict) and "EliteGroup" in r}
         self.values = values or {}
+        self.game = None  # the game's tables (hsr_gamedata.Excel), when had
+        self.extra: dict[int, dict] = {}  # variant id -> its bars and own Voracity (see hsr_gamedata.GameData.monster)
 
-    def _elite(self, group, variant: dict, waves: bool) -> dict:
-        for g in (int(_num(group)), int(_num(variant.get("EliteGroup")))):  # the stage's / wave's, else the variant's
-            row = self.elite.get(g) or (self.infinite.get(g) if waves else None)
-            if row:
-                return row
-        return {}
-
-    def hp(self, monster_id: int, stage: dict, wave: dict | None = None) -> dict | None:
-        """{"hp": per bar, "bars": count, "phases": [ratio per bar]} for this enemy in this stage (and wave, for a
-        wave-based stage); None when monstervalue.json doesn't have it."""
+    def _variant(self, monster_id: int) -> tuple[dict, dict] | None:
+        """Hakushin's monstervalue.json entry and the variant's child (a variant not listed takes the first)."""
         value = self.values.get(str(base_id(monster_id))) or {}
         children = [c for c in value.get("child") or () if isinstance(c, dict)]
         variant = next((c for c in children if int(_num(c.get("Id"))) == monster_id), None) \
             or next((c for c in children if base_id(int(_num(c.get("Id")))) == base_id(monster_id)), None) \
             or (children[0] if children else None)
-        if not value or variant is None:
+        return (value, variant) if value and variant is not None else None
+
+    def _elite(self, groups, waves: bool) -> float:
+        """The HP scale of the first of these groups any table has (the stage's / wave's, then the variant's own)."""
+        game = self.game
+        for g in groups:
+            if not g:
+                continue
+            ratio = (game.elite.get(g) or (game.infinite.get(g) if waves else None)) if game else None
+            row = self.elite.get(g) or (self.infinite.get(g) if waves else None)
+            if ratio or row:
+                return finer(ratio, _num(row.get("HPRatio"), 1) if row else None)
+        return 1.0
+
+    def wave(self, wave: dict | None) -> dict | None:
+        """A Pure Fiction / Anomaly Arbitration wave as the game's files have it (its params, elite group and
+        monsters), else as Hakushin has it."""
+        if wave is None or not self.game:
+            return wave
+        found = self.game.waves.get(int(_num(wave.get("infinite_wave_id"))))
+        return wave | {k: v for k, v in found.items() if v not in (None, [])} if found else wave
+
+    def hp(self, monster_id: int, stage: dict, wave: dict | None = None) -> dict | None:
+        """{"hp": per bar, "bars": count, "phases": [ratio per bar]} for this enemy in this stage (and wave, for a
+        wave-based stage); None when neither the game's files nor monstervalue.json have it."""
+        monster_id = int(monster_id)
+        hakushin = self._variant(monster_id)
+        game = self.game.hp_base(monster_id) if self.game else None
+        if game is None and hakushin is None:
             return None
         waves = wave is not None
-        elite = self._elite((wave or {}).get("elite_group") if waves else stage.get("elite_group"), variant, waves)
-        hard = self.hard.get((int(_num(stage.get("hard_level_group"))), int(_num(stage.get("level"))))) or {}
-        hp = _num(value.get("HPBase")) * _num(variant.get("HPModifyRatio"), 1) * _num(elite.get("HPRatio"), 1) \
-            * _num(hard.get("HPRatio"), 1)
+        wave = self.wave(wave)
+        if game:
+            base, own_group = game
+            if hakushin and int(_num(hakushin[1].get("Id"))) == monster_id:  # not another variant's
+                base = finer(base, _num(hakushin[0].get("HPBase")) * _num(hakushin[1].get("HPModifyRatio"), 1))
+        else:
+            value, variant = hakushin
+            base, own_group = _num(value.get("HPBase")) * _num(variant.get("HPModifyRatio"), 1), int(_num(variant.get("EliteGroup")))
+        group = int(_num((wave or {}).get("elite_group") if waves else stage.get("elite_group")))
+        key = (int(_num(stage.get("hard_level_group"))), int(_num(stage.get("level"))))
+        theirs = _num((self.hard.get(key) or {}).get("HPRatio"), 0) or None
+        hard = finer(self.game.hard.get(key) if self.game else None, theirs) or 1.0
+        hp = base * self._elite((group, own_group), waves) * hard
         if waves and isinstance(wave.get("param_list"), list):
             params = wave["param_list"]
             hp *= 1 + _num(params[1] if len(params) > 1 else None)
-        bars = int(_num(value.get("MaxMonsterPhase"), 1)) or 1
-        phases = [_num(p.get("PhaseMaxHPRatio", p.get("phase_max_hp_ratio")), 1)  # Hakushin writes it both ways
-                  for p in value.get("PhaseList") or () if isinstance(p, dict)]
+        own = (self.extra.get(monster_id) or {}).get("phases") or []
+        if own:  # the game's own bars
+            bars, phases = len(own), list(own)
+        else:
+            value = hakushin[0] if hakushin else {}
+            bars = int(_num(value.get("MaxMonsterPhase"), 1)) or 1
+            phases = [_num(p.get("PhaseMaxHPRatio", p.get("phase_max_hp_ratio")), 1)  # Hakushin writes it both ways
+                      for p in value.get("PhaseList") or () if isinstance(p, dict)]
         return {"hp": int(hp + 0.5) if hp > 0 else None, "bars": max(1, bars), "phases": phases or [1.0]}
+
+    def invasion(self, stage: dict) -> dict:
+        """The stage's Voracity Corrosion: {"level", "params" (its monster_param, see voracity_extra), "monsters"
+        (the corroded ids)}, or {}. The level and the corroded monsters are the game's (StageInvasionConfig), else
+        Hakushin's "invasion"; the params are Hakushin's, for the same level (the game's files don't carry them)."""
+        inv = stage.get("invasion") if isinstance(stage.get("invasion"), dict) else {}
+        level = int(_num(inv.get("level", inv.get("Level"))))
+        params = [_num(p) for p in inv.get("monster_param", inv.get("MonsterParam")) or ()]
+        listed = [int(_num(m.get("monster_id", m.get("MonsterID")))) for m in inv.get("monster_list", inv.get("MonsterList")) or ()
+                  if isinstance(m, dict)]
+        game = self.game.invasions.get(int(_num(stage.get("stage_id")))) if self.game else None
+        if game and game.get("level"):  # one the game doesn't list may just be newer than its files: Hakushin's then
+            params = params if game["level"] == level else []
+            level, listed = game["level"], list(game["monsters"])
+        return {"level": level, "params": params, "monsters": listed} if level > 0 else {}
+
+    def innate(self, monster_id: int) -> dict:
+        """The Voracity that is the monster's own (see hsr_gamedata.gluttony), or {}."""
+        own = self.extra.get(int(monster_id)) or {}
+        return {k: own[k] for k in ("voracity", "corrosion", "innate") if k in own} if own.get("innate") else {}
 
 
 # Finding a floor's stages ----------------------------------------------------------------------------------------
@@ -210,12 +329,14 @@ def _lineup(wave: dict) -> list[int]:
     return [int(wave[k]) for k in sorted(wave, key=lambda k: int(re.sub(r"\D", "", k) or 0)) if wave[k]]
 
 
-def shown_ids(stage: dict) -> list[int]:
-    """The enemies a node shows: its last wave's, each kind once, in the order they stand."""
+def shown_ids(stage: dict, names: dict | None = None) -> list[int]:
+    """The enemies a node shows: its last wave's, each kind once, its boss first, then its elites, then the rest, each
+    in the order they stand (Anomaly Arbitration's Knight I has the elite "Shell of Faded Rage" before Sam)."""
     waves = [w for w in stage.get("monster_list") or () if isinstance(w, dict) and w]
     if not waves:
         return []
-    return list(dict.fromkeys(_lineup(waves[-1])))[:MAX_SHOWN]
+    ids = list(dict.fromkeys(_lineup(waves[-1])))
+    return sorted(ids, key=lambda m: RANK_ORDER[rank(m, names or {})])[:MAX_SHOWN]
 
 
 def stage_waves(stage: dict, waves: list[dict], names: dict, tables: Tables) -> list[dict]:
@@ -229,9 +350,8 @@ def stage_waves(stage: dict, waves: list[dict], names: dict, tables: Tables) -> 
     stand in no wave are the boss's summons (Apocalyptic Shadow's "Daybreak Squadron"): they join the last wave with
     "summon" set."""
     lineups = [_lineup(w) for w in stage.get("monster_list") or () if isinstance(w, dict) and w]
-    inv = stage.get("invasion") if isinstance(stage.get("invasion"), dict) else {}
-    corroded = [int(_num(m.get("monster_id", m.get("MonsterID")))) for m in inv.get("monster_list", inv.get("MonsterList")) or ()
-                if isinstance(m, dict)]
+    corroded = tables.invasion(stage).get("monsters") or []
+    waves = [tables.wave(w) for w in waves]
     count = max(len(lineups), len(waves))
     pools = [[int(_num(m)) for m in (waves[min(i, len(waves) - 1)] if waves else {}).get("monster_group_id_list") or ()
               if _num(m)] for i in range(count)]
@@ -249,12 +369,12 @@ def stage_waves(stage: dict, waves: list[dict], names: dict, tables: Tables) -> 
                 continue
             worked = tables.hp(mid, stage, wave) or {}
             phases = worked.get("phases") or [1.0]
-            foes.append({"id": mid, "name": clean(info.get("en")), "rank": RANKS.get(info.get("rank"), ""),
+            foes.append({"id": mid, "name": clean(info.get("en")), "rank": rank(mid, names),
                          "icon": icon_url(info.get("icon")), "count": on.count(mid), "level": int(_num(stage.get("level"))),
                          "hp": worked.get("hp"), "bars": worked.get("bars", 1),
                          "phases": phases if len(phases) > 1 and len(set(phases)) > 1 else [],
                          "summon": mid in summons and mid not in on + pool}
-                        | (voracity(mid, stage) or voracity(base_id(mid), stage)))
+                        | (voracity(mid, stage, tables) or voracity(base_id(mid), stage, tables) or tables.innate(mid)))
         if foes:
             out.append({"enemies": foes, "endless": len(pool) > len(on)})
     return out
@@ -269,8 +389,8 @@ def floor_waves(mode: str, season: Any, names: dict, tables: Tables, floor_id: s
 
 
 def enemy(monster_id: int, stage: dict, waves: list[dict], names: dict, tables: Tables) -> dict:
-    """One enemy as the card shows it: {"id", "name", "level", "hp", "bars", "phases", "art"} (hp None when it can't
-    be worked out). It stands in the stage's last wave, so for a wave-based stage that wave's elite group and HP
+    """One enemy as the card shows it: {"id", "name", "level", "hp", "bars", "phases", "art", "rank"} (hp None when it
+    can't be worked out), with its Voracity: the stage's (see voracity), else its own (Tables.innate). It stands in the stage's last wave, so for a wave-based stage that wave's elite group and HP
     bonus apply."""
     info = names.get(str(base_id(monster_id))) or {}
     count = len([w for w in stage.get("monster_list") or () if w])
@@ -279,20 +399,19 @@ def enemy(monster_id: int, stage: dict, waves: list[dict], names: dict, tables: 
     phases = worked.get("phases") or [1.0]
     out = {"id": monster_id, "name": clean(info.get("en")), "level": int(_num(stage.get("level"))),
            "hp": worked.get("hp"), "bars": worked.get("bars", 1),
-           "phases": phases if len(phases) > 1 and len(set(phases)) > 1 else [], "art": art_url(info.get("icon"))}
-    return out | voracity(monster_id, stage)
+           "phases": phases if len(phases) > 1 and len(set(phases)) > 1 else [], "art": art_url(info.get("icon")),
+           "rank": rank(monster_id, names)}
+    return out | (voracity(monster_id, stage, tables) or tables.innate(monster_id))
 
 
-def voracity(monster_id: int, stage: dict) -> dict:
-    """Voracity Corrosion on this enemy, found as hsr.nanoka.cc finds it: the stage's "invasion" lists the corroded
-    enemies by id. {"voracity": its monster_param (see voracity_extra), "corrosion": level}, or {} when it isn't
-    corroded."""
-    inv = stage.get("invasion") if isinstance(stage.get("invasion"), dict) else {}
-    level = int(_num(inv.get("level", inv.get("Level"))))
-    params = [_num(p) for p in inv.get("monster_param", inv.get("MonsterParam")) or ()]
-    listed = {int(_num(m.get("monster_id", m.get("MonsterID")))) for m in inv.get("monster_list", inv.get("MonsterList")) or ()
-              if isinstance(m, dict)}
-    return {"voracity": params, "corrosion": level} if level > 0 and len(params) >= 5 and monster_id in listed else {}
+def voracity(monster_id: int, stage: dict, tables: Tables | None = None) -> dict:
+    """Voracity Corrosion on this enemy: the stage's (see Tables.invasion) lists the corroded enemies by id.
+    {"voracity": its monster_param (see voracity_extra), "corrosion": level}, only the level when the params aren't
+    known, or {} when it isn't corroded."""
+    inv = (tables or Tables([], [])).invasion(stage)
+    if not inv or int(monster_id) not in inv["monsters"]:
+        return {}
+    return {"voracity": inv["params"], "corrosion": inv["level"]} if len(inv["params"]) >= 5 else {"corrosion": inv["level"]}
 
 
 # How much extra HP Voracity Corrosion gives an enemy, for Elation DMG and for any other DMG, as the game works it
@@ -342,16 +461,15 @@ def floor_enemies(mode: str, season: Any, names: dict, tables: Tables, floor_id:
                   floor_no: int = 0) -> dict[str, list[dict]]:
     """Node -> its enemies (see stages for the node keys). names: Hakushin's monster.json (names and pictures)."""
     built: dict[int, list[dict]] = {}  # a stage named twice (Anomaly Arbitration: by maze id and by place) shares one list
-    return {node: built.setdefault(id(stage), _tagged([enemy(i, stage, waves, names, tables) for i in shown_ids(stage)], stage))
+    return {node: built.setdefault(id(stage), _tagged([enemy(i, stage, waves, names, tables) for i in shown_ids(stage, names)], stage, tables))
             for node, (stage, waves) in stages(mode, season, floor_id, floor_no).items()}
 
 
-def _tagged(foes: list[dict], stage: dict) -> list[dict]:
+def _tagged(foes: list[dict], stage: dict, tables: Tables | None = None) -> list[dict]:
     """When the node has Voracity Corrosion but none of its shown enemies carries it (Pure Fiction corrodes only the
     adds around the boss), its boss still gets the level, with no params: the card then draws only the
     "VORACITY LV n" tag and no extra-HP lines."""
-    inv = stage.get("invasion") if isinstance(stage.get("invasion"), dict) else {}
-    level = int(_num(inv.get("level", inv.get("Level"))))
+    level = (tables or Tables([], [])).invasion(stage).get("level") or 0
     if foes and level > 0 and not any(f.get("corrosion") for f in foes):
         foes[0]["corrosion"] = level
     return foes
@@ -421,8 +539,38 @@ def last_seen(enemy_: dict, slot: str, history: list[tuple[str, str, dict[str, l
     return None
 
 
-def add_changes(mode: str, found: dict[str, list[dict]], history: list[tuple[str, str, dict[str, list[dict]]]]) -> None:
-    """Notes on each enemy its HP change since it last appeared ("change", %, and "prev_season", that season's name)."""
+def game_version(day: str) -> str:
+    """The Star Rail version live on this day ('2026-07-20' -> '4.4'); empty when it's unknown (before 1.0, or past
+    the last listed version's span)."""
+    try:
+        d = dt.date.fromisoformat(str(day or "")[:10])
+    except ValueError:
+        return ""
+    starts = [(v, dt.date.fromisoformat(s)) for v, s in VERSIONS]
+    live = [(v, s) for v, s in starts if s <= d]
+    if not live or (live[-1] == starts[-1] and (d - live[-1][1]).days >= VERSION_SPAN):
+        return ""
+    return live[-1][0]
+
+
+def season_version(mode: str, season_id, entry) -> str:
+    """The version a season ran in: the one live on its first day ("begin" in its season list entry), for Anomaly
+    Arbitration counted from AA_FIRST (see there); empty when it isn't known."""
+    if mode == "aa":
+        try:
+            n = int(season_id)
+        except (TypeError, ValueError):
+            return ""
+        names = [v for v, _ in VERSIONS]
+        i = names.index(AA_FIRST) + n - 1
+        return names[i] if n >= 1 and i < len(names) else ""
+    return game_version(entry.get("begin") or "") if isinstance(entry, dict) else ""
+
+
+def add_changes(mode: str, found: dict[str, list[dict]], history: list[tuple[str, str, dict[str, list[dict]]]],
+                versions: dict[str, str] | None = None) -> None:
+    """Notes on each enemy its HP change since it last appeared ("change", %, "prev_season", that season's name, and
+    "prev_version", the version it ran in, from versions: season id -> version, when known)."""
     for node, enemies in found.items():
         slot = node_slot(mode, node)
         for e in enemies if slot else ():
@@ -430,6 +578,7 @@ def add_changes(mode: str, found: dict[str, list[dict]], history: list[tuple[str
                 change = hp_change(e, seen[2])
                 if change is not None:
                     e["change"], e["prev_season"], e["prev_season_id"] = round(change, 4), seen[1], seen[0]
+                    e["prev_version"] = (versions or {}).get(str(seen[0]), "")
 
 
 def earlier_seasons(index: dict, season, more_names: tuple[dict, ...] = ()) -> list[tuple[str, str]]:
@@ -466,6 +615,9 @@ class HsrEnemies:
         self.missed: dict[str, float] = {}  # floor -> when Hakushin last didn't know it (asked again after an hour)
         self.partial: dict[str, dict[str, list[dict]]] = {}  # floors found with an HP missing, until asked again
         self.tables: dict[str, tuple[Tables, dict]] = {}  # version -> its HP tables and monster.json (the last one read)
+        self.game = TableStore(cache_dir)  # the game's own tables (see hsr_gamedata), on disk under CACHE_DIR
+        self.extra: dict[int, dict] = {}  # variant id -> its bars and own Voracity from the game's files (see _own)
+        self.extra_from = None  # the game tables self.extra was read with (read again when they're fetched again)
         # past seasons' enemies by slot, "mode/season/floor" -> {slot: [enemy]} ({} when that season had no such floor)
         self.seasons_path = Path(cache_dir) / "hsr_seasons.json"
         try:
@@ -494,19 +646,64 @@ class HsrEnemies:
                 hard, elite, infinite, values, names = await asyncio.gather(*(get(f"hsr/{version}/{n}.json") for n in files))
                 self.tables = {version: (Tables(hard or [], elite or [], infinite or [], values or {}), names or {})}
             tables, names = self.tables[version]
+            complete = await self._own(session, mode, data, tables, floor, floor_no)
             out = floor_enemies(mode, data, names, tables, floor, floor_no)
             waves = floor_waves(mode, data, names, tables, floor, floor_no)
             try:
                 others = [v for v in versions if v != version]
-                await asyncio.wait_for(self._history(get, [version, *others], mode, season, data, floor, floor_no, out), 45)
+                await asyncio.wait_for(self._history(get, [version, *others], mode, season, data, floor, floor_no, out,
+                                                     session), 45)
                 out["_history"] = []  # looked back all the way (kept, so it isn't done again)
             except Exception as exc:
                 log.info("No full %s history for %s: %s", mode, season, exc)
-            return out | {"_waves": waves}
+            return out | {"_waves": waves} | ({} if complete else {"_partial": True})
         return {}
 
+    async def _fetch(self, session, path: str) -> bytes | None:
+        async with session.get(f"{GAME_DATA}/{path}") as resp:
+            return await resp.read() if resp.status == 200 else None
+
+    async def _own(self, session, mode: str, data, tables: Tables, floor: str = "", floor_no: int = 0,
+                   position: int | None = None) -> bool:
+        """Has the game's own tables ready in tables.game (see hsr_gamedata) and looks up every enemy of the floor
+        (or, with position, of the floor at that place and Starward) in the game's files for its bars and own
+        Voracity, into self.extra. False when those files couldn't be had: the HP is then Hakushin's, and the floor
+        is asked for again."""
+        try:
+            excel = await self.game.get(lambda path: self._fetch(session, path))
+        except Exception as exc:
+            log.info("No game data tables: %s", exc)
+            excel = None
+        tables.game = excel
+        if excel is not self.extra_from:
+            self.extra, self.extra_from = {}, excel
+        tables.extra = self.extra
+        if excel is None:
+            return False
+        found = stages(mode, data, floor, floor_no) if position is None else stages(mode, data, "", position)
+        ids = set()
+        for stage, waves in found.values():
+            waves = [tables.wave(w) for w in waves]
+            for m in [m for w in stage.get("monster_list") or () if isinstance(w, dict) for m in _lineup(w)] \
+                    + [int(_num(m)) for w in waves for m in w.get("monster_group_id_list") or ()] \
+                    + list(tables.invasion(stage).get("monsters") or ()):
+                if m and int(m) not in self.extra:
+                    ids.add(int(m))
+        if not ids:
+            return True
+
+        async def get(path: str):
+            async with session.get(f"{GAME_DATA}/{path}") as resp:
+                return await resp.json(content_type=None) if resp.status == 200 else None
+
+        looked = await GameData(excel, get).monsters(sorted(ids))
+        if looked is None:
+            return False
+        self.extra.update(looked)
+        return True
+
     async def _history(self, get, versions: list[str], mode: str, season: str, data, floor: str, floor_no: int,
-                       found: dict[str, list[dict]]) -> None:
+                       found: dict[str, list[dict]], session=None) -> None:
         """Looks back through the mode's earlier seasons, newest first, until every shown enemy's last appearance
         is found (or there are none left), and notes each one's HP change (see add_changes)."""
         version = versions[0]  # the one the floor was found in; the others only for season names
@@ -515,14 +712,18 @@ class HsrEnemies:
         wanted = {e.get("id") for n, es in found.items() if node_slot(mode, n) for e in es}
         history: list[tuple[str, str, dict[str, list[dict]]]] = []
         indexes = [await get(f"hsr/{v}/{INDEXES[mode]}") or {} for v in versions]
+        ran_in: dict[str, str] = {}  # season id -> the version it ran in
         for past, name in earlier_seasons(indexes[0], season, tuple(indexes[1:])):
+            ran_in[past] = next(filter(None, (season_version(mode, past, (i or {}).get(past)) for i in indexes)), "")
             key = f"{mode}/{past}/{position}"
             if key not in self.seasons:
                 past_data = await get(f"hsr/{version}/" + PATHS[mode].format(season=past))
+                if past_data and session is not None:  # its enemies' bars from the game's files too
+                    await self._own(session, mode, past_data, tables, position=position)
                 self.seasons[key] = season_slots(mode, past_data, names, tables, position) if past_data else {}
                 self._save_seasons()
             history.append((past, name, self.seasons[key]))
-            add_changes(mode, found, history)
+            add_changes(mode, found, history, ran_in)
             if all(any(e.get("id") == i and "change" in e for es in found.values() for e in es) for i in wanted):
                 return
 
@@ -567,6 +768,7 @@ class HsrEnemies:
                 log.info("No %s enemies for %s: %s", mode, key, exc)
                 found = {}
             looked_back = found.pop("_history", None) is not None
+            looked_back = not found.pop("_partial", False) and looked_back  # the game's files not had: ask again
             waves = found.get("_waves") or {}
             shown = [e for n, es in found.items() if n != "_waves" for e in es]
             in_waves = [e for ws in waves.values() for w in ws for e in w.get("enemies") or ()]
