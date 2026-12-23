@@ -793,6 +793,45 @@ class HsrEnemiesTest(unittest.TestCase):
         self.assertEqual(_change(0.04, f), ("(±0%)", DIM))
         self.assertEqual(_change(1234.5, f)[0], "(+1,234.5%)")
 
+    def test_the_version_of_the_season_an_enemy_last_came_in(self):
+        from bot.hsr_enemies import VERSIONS, add_changes, game_version, season_version
+        self.assertEqual(game_version("2026-07-20 04:00:00"), "4.4")
+        self.assertEqual(game_version("2023-04-26"), "1.0")
+        self.assertEqual(game_version("2023-04-25"), "")  # before 1.0
+        self.assertEqual(game_version("2099-01-01"), "")  # past the last version listed
+        self.assertEqual(game_version(""), "")
+        self.assertEqual(season_version("moc", "1030", {"begin": "2026-08-10 04:00:00"}), "4.4")
+        self.assertEqual(season_version("pf", "2020", {}), "")  # no date: not known
+        self.assertEqual(season_version("aa", "8", {"en": "Enwreathed by the World"}), "4.4")  # one a version from 3.6
+        self.assertEqual(season_version("aa", "1", {}), "3.6")
+        self.assertEqual(season_version("aa", str(len(VERSIONS) + 1), {}), "")
+        self.assertEqual(season_version("aa", "x", {}), "")
+        aa = {"K3": [{"id": 5034010, "name": "Illwish Archlotus", "hp": 110, "bars": 2}],
+              "K2": [{"id": 1, "name": "Ape", "hp": 10, "bars": 1}]}
+        add_changes("aa", aa, [("8", "Enwreathed by the World", {"knight": [{"id": 5034010, "hp": 100, "bars": 2}]}),
+                               ("7", "Seven", {"knight": [{"id": 1, "hp": 10, "bars": 1}]})], {"8": "4.4"})
+        self.assertEqual(aa["K3"][0]["prev_version"], "4.4")
+        self.assertEqual(aa["K2"][0]["prev_version"], "")  # not known: left out
+        rec = R.hsr_aa(F.aa())
+        R.set_enemies(rec, aa)
+        self.assertEqual(rec.teams[2].enemies[0].prev_version, "4.4")
+
+    def test_vs_line_cuts_the_name_before_the_version(self):
+        from PIL import ImageDraw
+        from bot import card, card_hsr
+        from bot.records_hsr import _vs_label
+        card.FONTS = card.FONTS or card.Fonts()
+        f = card_hsr._raj("SemiBold", 12)
+        d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+        foe = R.Enemy("Illwish Archlotus", change=137.5, prev_season="Enwreathed by the World", prev_version="4.4")
+        self.assertEqual(_vs_label(d, foe, f, 500), "vs Enwreathed by the World · V4.4")
+        cut = _vs_label(d, foe, f, d.textlength("vs Enwreathed · V4.4", font=f))
+        self.assertTrue(cut.startswith("vs Enwr") and cut.endswith("… · V4.4"), cut)
+        self.assertEqual(_vs_label(d, foe, f, d.textlength("vs V4.4", font=f) + 2), "vs V4.4")
+        self.assertEqual(_vs_label(d, foe, f, 5), "")
+        foe.prev_version = ""
+        self.assertEqual(_vs_label(d, foe, f, 500), "vs Enwreathed by the World")  # no version when it isn't known
+
 
 def _skull_files():
     """The game's files for Anomaly Arbitration's King in "Glee and Gloom" (Divine Skull of Indulgence, 503501202), cut

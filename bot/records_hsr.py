@@ -368,6 +368,23 @@ def _mark(elation: Image.Image | None, crossed: bool, size: int = 18) -> Image.I
     return out.resize((size, size), Image.LANCZOS)
 
 
+def _vs_label(draw, foe: Enemy, font, room: float) -> str:
+    """When the enemy last came, as fits in room: "vs Enwreathed by the World · V4.4", the season's name cut short
+    ("vs Enwreathed by t… · V4.4") before the version goes ("vs V4.4"), else nothing. The version only when known."""
+    version = f"V{foe.prev_version}" if foe.prev_version else ""
+    name = _typeable(foe.prev_season, font) if foe.prev_season else ""
+    tries = []
+    if name:
+        tail = f" · {version}" if version else ""
+        tries.append(f"vs {name}{tail}")
+        name_room = room - draw.textlength(f"vs {tail}", font=font)
+        if name_room >= draw.textlength("Abcd…", font=font):
+            tries.append(f"vs {base._fit_text(draw, name, font, int(name_room))}{tail}")
+    if version:
+        tries.append(f"vs {version}")
+    return next((t for t in tries if draw.textlength(t, font=font) <= room), "")
+
+
 def _change(change: float, font) -> tuple[str, tuple]:
     """An HP change as the card writes it, and its colour: "(+12.5%)" green, "(−8.0%)" red, "(±0%)" grey."""
     if round(change, 1) == 0:
@@ -450,9 +467,7 @@ def _foe(card: Image.Image, foe: Enemy, pic: Image.Image | None, box, elation: I
         f, sf = h._raj("Bold", 14), h._raj("SemiBold", 12)
         text, colour = _change(foe.change, f)
         tw = draw.textlength(text, font=f)
-        vs = _typeable(f"vs {foe.prev_season}", sf) if foe.prev_season else ""
-        if vs and tw + 6 + draw.textlength(vs, font=sf) > w - 14:
-            vs = ""  # no room for the season's name: the change alone
+        vs = _vs_label(draw, foe, sf, w - 14 - tw - 6)
         full = tw + (6 + draw.textlength(vs, font=sf) if vs else 0)
         cx = mid - full / 2
         draw.text((cx, change_y), text, font=f, fill=colour, anchor="lm")
@@ -764,10 +779,8 @@ def _wave_row(card: Image.Image, foe: Enemy, images: dict, elation, x0: float, x
         cf, sf = h._raj("Bold", 13), h._raj("SemiBold", 12)
         text, colour = _change(foe.change, cf)
         cy, cx, limit = (y + 32 + WAVE_MORE, tx, x1) if vor else (y2, x, x1)
-        vs = _typeable(f"vs {foe.prev_season}", sf) if foe.prev_season else ""
         cw2 = draw.textlength(text, font=cf)
-        if vs and cx + cw2 + 6 + draw.textlength(vs, font=sf) > limit:
-            vs = base._fit_text(draw, vs, sf, limit - cx - cw2 - 6) if limit - cx - cw2 - 6 > 60 else ""
+        vs = _vs_label(draw, foe, sf, limit - cx - cw2 - 6)
         draw.text((cx, cy), text, font=cf, fill=colour, anchor="lm")
         if vs:
             draw.text((cx + cw2 + 6, cy), vs, font=sf, fill=DIM, anchor="lm")

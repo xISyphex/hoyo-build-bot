@@ -64,6 +64,7 @@ A season's enemies never change, so each floor's are kept in hsr_enemies.json on
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import re
@@ -82,7 +83,23 @@ PATHS = {"moc": "en/maze/{season}.json", "pf": "en/story/{season}.json", "apoc":
 INDEXES = {"moc": "maze.json", "pf": "maze_extra.json", "apoc": "maze_boss.json", "aa": "maze_peak.json"}  # seasons
 ELATION_ICON = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/path/Elation.png"  # the path's mark
 MAX_SHOWN = 3  # enemies per node, at most
-CACHE_VERSION = 12  # 12: HP, bars and Voracity from the game's own files first, Hakushin's where they have none
+CACHE_VERSION = 13  # 13: the version of the season an enemy last came in; 12: the game's own files first
+# Each Star Rail version and the day it came out (the Asia servers' date, UTC+8): the version of the season an enemy
+# last came in is the one live on that season's first day. Add a line here for each new version. A date after the
+# last one counts as that version for VERSION_SPAN days at most.
+VERSIONS = (("1.0", "2023-04-26"), ("1.1", "2023-06-07"), ("1.2", "2023-07-19"), ("1.3", "2023-08-30"),
+            ("1.4", "2023-10-11"), ("1.5", "2023-11-15"), ("1.6", "2023-12-27"), ("2.0", "2024-02-06"),
+            ("2.1", "2024-03-27"), ("2.2", "2024-05-08"), ("2.3", "2024-06-19"), ("2.4", "2024-07-31"),
+            ("2.5", "2024-09-10"), ("2.6", "2024-10-23"), ("2.7", "2024-12-04"), ("3.0", "2025-01-15"),
+            ("3.1", "2025-02-26"), ("3.2", "2025-04-09"), ("3.3", "2025-05-21"), ("3.4", "2025-07-02"),
+            ("3.5", "2025-08-13"), ("3.6", "2025-09-24"), ("3.7", "2025-11-05"), ("3.8", "2025-12-17"),
+            ("4.0", "2026-02-13"), ("4.1", "2026-03-25"), ("4.2", "2026-04-22"), ("4.3", "2026-06-01"),
+            ("4.4", "2026-07-15"), ("4.5", "2026-08-26"), ("4.6", "2026-09-28"), ("4.7", "2026-11-11"),
+            ("4.8", "2026-12-23"))
+VERSION_SPAN = 63  # a version runs six weeks, eight at most
+# Anomaly Arbitration's season list has no dates: it came in 3.6 and has had one season a version since, each from
+# the version's first day to the next's ("Enwreathed by the World", season 8, is 4.4's)
+AA_FIRST = "3.6"
 RANKS = {"BigBoss": "boss", "LittleBoss": "boss", "Elite": "elite"}  # monster.json's rank; the rest are adds
 RANK_ORDER = {"boss": 0, "elite": 1, "": 2}
 
@@ -522,8 +539,38 @@ def last_seen(enemy_: dict, slot: str, history: list[tuple[str, str, dict[str, l
     return None
 
 
-def add_changes(mode: str, found: dict[str, list[dict]], history: list[tuple[str, str, dict[str, list[dict]]]]) -> None:
-    """Notes on each enemy its HP change since it last appeared ("change", %, and "prev_season", that season's name)."""
+def game_version(day: str) -> str:
+    """The Star Rail version live on this day ('2026-07-20' -> '4.4'); empty when it's unknown (before 1.0, or past
+    the last listed version's span)."""
+    try:
+        d = dt.date.fromisoformat(str(day or "")[:10])
+    except ValueError:
+        return ""
+    starts = [(v, dt.date.fromisoformat(s)) for v, s in VERSIONS]
+    live = [(v, s) for v, s in starts if s <= d]
+    if not live or (live[-1] == starts[-1] and (d - live[-1][1]).days >= VERSION_SPAN):
+        return ""
+    return live[-1][0]
+
+
+def season_version(mode: str, season_id, entry) -> str:
+    """The version a season ran in: the one live on its first day ("begin" in its season list entry), for Anomaly
+    Arbitration counted from AA_FIRST (see there); empty when it isn't known."""
+    if mode == "aa":
+        try:
+            n = int(season_id)
+        except (TypeError, ValueError):
+            return ""
+        names = [v for v, _ in VERSIONS]
+        i = names.index(AA_FIRST) + n - 1
+        return names[i] if n >= 1 and i < len(names) else ""
+    return game_version(entry.get("begin") or "") if isinstance(entry, dict) else ""
+
+
+def add_changes(mode: str, found: dict[str, list[dict]], history: list[tuple[str, str, dict[str, list[dict]]]],
+                versions: dict[str, str] | None = None) -> None:
+    """Notes on each enemy its HP change since it last appeared ("change", %, "prev_season", that season's name, and
+    "prev_version", the version it ran in, from versions: season id -> version, when known)."""
     for node, enemies in found.items():
         slot = node_slot(mode, node)
         for e in enemies if slot else ():
@@ -531,6 +578,7 @@ def add_changes(mode: str, found: dict[str, list[dict]], history: list[tuple[str
                 change = hp_change(e, seen[2])
                 if change is not None:
                     e["change"], e["prev_season"], e["prev_season_id"] = round(change, 4), seen[1], seen[0]
+                    e["prev_version"] = (versions or {}).get(str(seen[0]), "")
 
 
 def earlier_seasons(index: dict, season, more_names: tuple[dict, ...] = ()) -> list[tuple[str, str]]:
@@ -664,7 +712,9 @@ class HsrEnemies:
         wanted = {e.get("id") for n, es in found.items() if node_slot(mode, n) for e in es}
         history: list[tuple[str, str, dict[str, list[dict]]]] = []
         indexes = [await get(f"hsr/{v}/{INDEXES[mode]}") or {} for v in versions]
+        ran_in: dict[str, str] = {}  # season id -> the version it ran in
         for past, name in earlier_seasons(indexes[0], season, tuple(indexes[1:])):
+            ran_in[past] = next(filter(None, (season_version(mode, past, (i or {}).get(past)) for i in indexes)), "")
             key = f"{mode}/{past}/{position}"
             if key not in self.seasons:
                 past_data = await get(f"hsr/{version}/" + PATHS[mode].format(season=past))
@@ -673,7 +723,7 @@ class HsrEnemies:
                 self.seasons[key] = season_slots(mode, past_data, names, tables, position) if past_data else {}
                 self._save_seasons()
             history.append((past, name, self.seasons[key]))
-            add_changes(mode, found, history)
+            add_changes(mode, found, history, ran_in)
             if all(any(e.get("id") == i and "change" in e for es in found.values() for e in es) for i in wanted):
                 return
 
